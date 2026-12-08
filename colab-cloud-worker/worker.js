@@ -216,7 +216,7 @@ async function streamWorkersAi(env, modelKey, payload, emit) {
     max_tokens: 4096,
     temperature: typeof payload.options?.temperature === "number" ? payload.options.temperature : 0.7,
   };
-  if (spec.cf === "@cf/qwen/qwen3.8-27b") {
+  if (spec.cf === "@cf/qwen/qwen3.8-27b" || spec.cf === "@cf/zai-org/glm-4.7-flash") {
     opts.chat_template_kwargs = { enable_thinking: payload.think !== false };
   }
 
@@ -788,7 +788,8 @@ export default {
             let cfKey = rm === "instant" ? "instant-qwen" : rm;
             if (!INSTANT_MODELS[cfKey]) {
               const t = classifyPrompt(payload);
-              cfKey = t === "coder" ? "instant-coder" : (t === "fast" ? "instant-glm" : "instant-qwen");
+              if (t === "fast") { cfKey = "instant-qwen"; payload.think = false; }
+              else cfKey = t === "coder" ? "instant-coder" : "instant-qwen";
             }
             try {
               evalCount = await streamWorkersAi(env, cfKey, payload, emit);

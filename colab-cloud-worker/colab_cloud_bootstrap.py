@@ -75,13 +75,8 @@ gn, vu, vt, _ = gpu_stats()
 state["gpu_name"], state["vram_used_mb"], state["vram_total_mb"] = gn, vu, vt
 heartbeat("installing", f"Préparation {gn.replace('Tesla ', '')}…", f"Installation parallèle sur {gn} ({vt // 1024} Go VRAM)…", 28)
 
-# 1) Parallel install of zstd + cloudflared + ollama (~6-10s instead of ~25s!)
+# 1) Parallel install: cloudflared in background + zstd -> ollama (ollama installer requires zstd first!)
 install_errors = []
-
-
-def inst_zstd():
-    if not os.path.exists("/usr/bin/zstd"):
-        sh("apt-get update -qq && apt-get install -y -qq zstd > /dev/null 2>&1")
 
 
 def inst_cloudflared():
@@ -91,14 +86,16 @@ def inst_cloudflared():
             install_errors.append(f"cloudflared: {r.stdout[-120:]}")
 
 
-def inst_ollama():
+def inst_zstd_then_ollama():
+    if not os.path.exists("/usr/bin/zstd"):
+        sh("apt-get update -qq && apt-get install -y -qq zstd > /dev/null 2>&1")
     if not os.path.exists("/usr/local/bin/ollama"):
         r = sh("curl -fsSL https://ollama.com/install.sh | sh")
         if r.returncode != 0:
             install_errors.append(f"ollama: {r.stdout[-120:]}")
 
 
-threads = [threading.Thread(target=fn) for fn in (inst_zstd, inst_cloudflared, inst_ollama)]
+threads = [threading.Thread(target=fn) for fn in (inst_cloudflared, inst_zstd_then_ollama)]
 for t in threads:
     t.start()
 for t in threads:
