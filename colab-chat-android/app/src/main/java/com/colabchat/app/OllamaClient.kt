@@ -19,6 +19,7 @@ data class ServerStatus(
     val detail: String = "",
     val progress: Int = 0,
     val latencyMs: Int = 0,
+    val instantReady: Boolean = false,
     val gpuName: String = "Arrêté",
     val vramUsedMb: Int = 0,
     val vramTotalMb: Int = 0,
@@ -101,6 +102,7 @@ object OllamaClient {
                     detail = det,
                     progress = o.optInt("progress", if (ph == "ready") 100 else 0),
                     latencyMs = o.optInt("latency_ms", latency),
+                    instantReady = o.optBoolean("instant_ready", false),
                     gpuName = gName,
                     vramUsedMb = q.optInt("vram_used_mb", 0),
                     vramTotalMb = q.optInt("vram_total_mb", 0),
@@ -369,13 +371,22 @@ object OllamaClient {
                         if (routed.isNotEmpty()) {
                             onProgress("ready", "", 100)
                             val tier = when (json.optString("route_tier")) {
+                                "instant" -> "Instantané"
                                 "fast" -> "Rapide"
                                 "coder" -> "Code"
                                 else -> "Chat"
                             }
                             val ctx = json.optInt("num_ctx", 0)
                             val ctxTxt = if (ctx > 0) " · ${ctx / 1024}K" else ""
-                            routedPrefix = "$tier · ${routed.substringAfter("/").replace("-abliterated", "", true)}$ctxTxt"
+                            val pretty = when (routed) {
+                                "instant-qwen", "instant" -> "Qwen 3.8 27B"
+                                "instant-gpt" -> "GPT-OSS 120B"
+                                "instant-glm" -> "GLM-4.7 Flash"
+                                "instant-gemma" -> "Gemma 4 26B"
+                                "instant-coder" -> "Qwen Coder 32B"
+                                else -> routed.substringAfter("/").replace("-abliterated", "", true)
+                            }
+                            routedPrefix = "$tier · $pretty$ctxTxt"
                             onDelta("", "", routedPrefix)
                             continue
                         }

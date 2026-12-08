@@ -131,14 +131,34 @@ class MainActivity : ComponentActivity() {
 }
 
 private fun formatModelShort(name: String): String {
-    if (name == "auto" || name.isBlank()) return "Auto (Adaptatif)"
-    if (name == "fast") return "Rapide · 9B"
-    if (name == "chat") return "Chat · 27B"
-    if (name == "coder" || name == "heavy") return "Code · 30B"
+    if (name == "auto" || name.isBlank()) return "Auto · Instantané"
+    if (name == "instant" || name == "instant-qwen") return "Instantané · Qwen 3.8 27B"
+    if (name == "instant-gpt") return "Instantané · GPT-OSS 120B"
+    if (name == "instant-glm") return "Instantané · GLM-4.7 Flash"
+    if (name == "instant-gemma") return "Instantané · Gemma 4 26B"
+    if (name == "instant-coder") return "Instantané · Qwen Coder 32B"
+    if (name == "colab-auto") return "Colab · Auto Sans Filtre"
+    if (name == "colab-fast" || name == "fast") return "Colab · Rapide 9B Sans Filtre"
+    if (name == "colab-chat" || name == "chat") return "Colab · Chat 27B Sans Filtre"
+    if (name == "colab-coder" || name == "coder" || name == "heavy") return "Colab · Code 30B Sans Filtre"
     val clean = name.substringAfter("/")
     return clean.replace("-abliterated", "", ignoreCase = true)
         .replace(":", " ")
         .replaceFirstChar { it.uppercase() }
+}
+
+private fun formatModelDesc(name: String): String = when (name) {
+    "auto" -> "Réponse < 1 s (0 CU) · bascule auto sur Colab si déjà actif"
+    "instant", "instant-qwen" -> "Cloudflare AI · Chat & Raisonnement · 128K ctx · < 1 s"
+    "instant-gpt" -> "Cloudflare AI · Modèle géant 120B · Raisonnement · < 1 s"
+    "instant-glm" -> "Cloudflare AI · Ultra rapide & économe · 128K ctx · < 1 s"
+    "instant-gemma" -> "Cloudflare AI · Google Gemma 4 MoE · 128K ctx · < 1 s"
+    "instant-coder" -> "Cloudflare AI · Spécialiste Code & Debug · < 1 s"
+    "colab-auto" -> "GPU Colab Pro · 100 % Sans Filtre · réveil auto (~30 s)"
+    "colab-fast", "fast" -> "GPU Colab Pro · Qwen 3.5 9B Abliterated · 128K ctx"
+    "colab-chat", "chat" -> "GPU Colab Pro · Qwen 3.8 27B Abliterated · 64K ctx"
+    "colab-coder", "coder", "heavy" -> "GPU Colab Pro · Qwen 3 Coder 30B Abliterated · 64K ctx"
+    else -> name
 }
 
 private fun formatUsageHours(sec: Int): String {
@@ -180,7 +200,11 @@ fun ColabChatApp(
     var settings by remember { mutableStateOf(store.loadSettings()) }
     var chats by remember { mutableStateOf(store.loadChats().ifEmpty { listOf(ChatSession(messagesLoaded = true)) }) }
     var currentChatId by remember { mutableStateOf(chats.first().id) }
-    var availableModels by remember { mutableStateOf(listOf("auto", "fast", "chat", "coder")) }
+    var availableModels by remember {
+        mutableStateOf(
+            listOf("auto", "instant-qwen", "instant-gpt", "instant-glm", "instant-gemma", "instant-coder", "colab-auto", "colab-fast", "colab-chat", "colab-coder")
+        )
+    }
     var isConnected by remember { mutableStateOf<Boolean?>(null) }
     var serverStatus by remember { mutableStateOf<ServerStatus?>(null) }
     var statusErrorDetail by remember { mutableStateOf("Connexion au serveur cloud…") }
@@ -678,7 +702,7 @@ fun ColabChatApp(
                         ) {
                             val st = serverStatus
                             val dotColor = when {
-                                st?.phase == "ready" -> OnlineGreen
+                                st?.phase == "ready" || (st?.phase == "sleeping" && st.instantReady) -> OnlineGreen
                                 st?.phase == "sleeping" -> Color(0xFF737373)
                                 isConnected == null || (st != null && st.phase != "error") -> PendingAmber
                                 else -> OfflineRed
@@ -780,7 +804,7 @@ fun ColabChatApp(
                     val isBusy = isConnected == null || isSyncingChats || liveWakePercent != 0 ||
                         (st != null && st.phase in setOf("booting", "installing", "starting_ollama", "downloading", "prewarming", "connecting"))
                     val topDotColor = when {
-                        st?.phase == "ready" -> OnlineGreen
+                        st?.phase == "ready" || (st?.phase == "sleeping" && st.instantReady) -> OnlineGreen
                         isBusy -> PendingAmber
                         isConnected == false || st?.phase == "error" -> OfflineRed
                         else -> Color(0xFF737373)
@@ -1061,7 +1085,7 @@ fun ColabChatApp(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(formatModelShort(m), color = TextMain, fontWeight = FontWeight.Medium, fontSize = 14.5.sp)
-                            Text(m, color = TextMuted, fontSize = 12.sp)
+                            Text(formatModelDesc(m), color = TextMuted, fontSize = 12.sp)
                         }
                         if (sel) Icon(Icons.Default.Check, contentDescription = null, tint = TextMain, modifier = Modifier.size(18.dp))
                     }

@@ -288,6 +288,7 @@ heartbeat("ready", f"Colab {short_gn} prêt", f"{short_gn} ({vu / 1024:.1f}/{vt 
 
 # 5) Quietly pull flagship heavyweight uncensored models in background without blocking!
 def pull_heavy_bg():
+    time.sleep(10)
     cm = pull_first(chat_cands)
     if cm:
         state["chat_model"] = cm
