@@ -1,0 +1,22 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "colab-ai",
+  "main": "worker.js",
+  "compatibility_date": "2026-01-01",
+  "workers_dev": true,
+  "triggers": {
+    "crons": ["* * * * *"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "colab-ai-db",
+      "database_id": "f9f16cc8-ebb6-48e1-8f6c-c341a116fa5f"
+    }
+  ],
+  "vars": {
+    "ADMIN_EMAIL": "casimir9189@gmail.com",
+    "WORKER_ORIGIN": "https://colab-ai.casimir9189.workers.dev",
+    "FIREBASE_CONFIG_JSON": "{\"projectId\":\"colab-ai-cloud-26\",\"appId\":\"1:802679957750:web:011d5db55e96cf210424d7\",\"apiKey\":\"AIzaSyD8blq0sfRSe1Ta0V2JNNF0op-ja5S2wC4\",\"authDomain\":\"colab-ai-cloud-26.firebaseapp.com\"}"
+  }
+}
