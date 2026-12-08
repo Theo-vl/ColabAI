@@ -1,7 +1,16 @@
 const RAW_BASE = "https://raw.githubusercontent.com/Theo-vl/ColabAI/main/colab-cloud-worker";
+const ASSET_VER = "2.2";
 const COLAB_DOMAIN = "https://colab.research.google.com";
 const TUN_ENDPOINT = "/tun/m";
 const XSSI_PREFIX = ")]}'\n";
+
+const INSTANT_MODELS = {
+  "instant-qwen":  { cf: "@cf/qwen/qwen3.8-27b",                  ctx: 131072, think: true,  label: "Instantané · Qwen 3.8 27B" },
+  "instant-gpt":   { cf: "@cf/openai/gpt-oss-120b",               ctx: 131072, think: true,  label: "Instantané · GPT-OSS 120B" },
+  "instant-glm":   { cf: "@cf/zai-org/glm-4.7-flash",             ctx: 131072, think: true,  label: "Instantané · GLM-4.7 Flash" },
+  "instant-gemma": { cf: "@cf/google/gemma-4-26b-a4b-it",         ctx: 131072, think: true,  label: "Instantané · Gemma 4 26B" },
+  "instant-coder": { cf: "@cf/qwen/qwen2.5-coder-32b-instruct",   ctx: 32768,  think: false, label: "Instantané · Qwen Coder 32B" },
+};
 
 const CODE_KW = [
   "code", "script", "site", "html", "css", "javascript", "typescript", "python", "kotlin", "java",
@@ -191,9 +200,73 @@ async function webSearch(query, max = 6) {
 }
 
 async function fetchRawAsset(relPath) {
-  const r = await fetch(`${RAW_BASE}/${relPath}`, { cf: { cacheTtl: 60, cacheEverything: true } });
+  const r = await fetch(`${RAW_BASE}/${relPath}?v=${ASSET_VER}`, { cf: { cacheTtl: 60, cacheEverything: true } });
   if (!r.ok) throw new Error(`Asset ${relPath} HTTP ${r.status}`);
   return await r.text();
+}
+
+// ===== INSTANT (< 1s) CLOUDFLARE WORKERS AI STREAMING =====
+
+async function streamWorkersAi(env, modelKey, payload, emit) {
+  const spec = INSTANT_MODELS[modelKey] || INSTANT_MODELS["instant-qwen"];
+  const msgs = (payload.messages || []).map(m => ({ role: m.role || "user", content: String(m.content || "") }));
+  const opts = {
+    messages: msgs,
+    stream: true,
+    max_tokens: 4096,
+    temperature: typeof payload.options?.temperature === "number" ? payload.options.temperature : 0.7,
+  };
+  if (spec.cf === "@cf/qwen/qwen3.8-27b") {
+    opts.chat_template_kwargs = { enable_thinking: payload.think !== false };
+  }
+
+  const t0 = Date.now();
+  const stream = await env.AI.run(spec.cf, opts);
+  await emit({ routed_model: modelKey, route_tier: "instant", num_ctx: spec.ctx });
+
+  const rawStream = stream?.getReader ? stream : stream?.body;
+  if (!rawStream) {
+    const m = stream?.choices?.[0]?.message;
+    const th = m?.reasoning || m?.reasoning_content || "";
+    const ct = m?.content || stream?.response || "";
+    if (th && payload.think !== false) await emit({ message: { role: "assistant", thinking: th }, done: false });
+    if (ct) await emit({ message: { role: "assistant", content: ct }, done: false });
+    const ec = stream?.usage?.completion_tokens || 1;
+    await emit({ message: { role: "assistant", content: "" }, done: true, prompt_eval_count: stream?.usage?.prompt_tokens || 0, eval_count: ec, eval_duration: Math.max(1, Date.now() - t0) * 1_000_000 });
+    return ec;
+  }
+
+  const reader = rawStream.getReader();
+  let buf = "", promptTok = 0, evalCount = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    const lines = buf.split("\n");
+    buf = lines.pop() || "";
+    for (const raw of lines) {
+      const ln = raw.trim();
+      if (!ln.startsWith("data:")) continue;
+      const data = ln.slice(5).trim();
+      if (!data || data === "[DONE]") continue;
+      let j;
+      try { j = JSON.parse(data); } catch { continue; }
+      if (j.usage?.prompt_tokens) promptTok = Math.max(promptTok, j.usage.prompt_tokens);
+      const delta = j.choices?.[0]?.delta;
+      const th = delta ? (delta.reasoning || delta.reasoning_content || "") : "";
+      const ct = delta ? (delta.content || "") : (j.response || "");
+      if (th || ct) {
+        evalCount++;
+        const msg = { role: "assistant" };
+        if (th && payload.think !== false) msg.thinking = th;
+        if (ct) msg.content = ct;
+        if (msg.thinking || msg.content) await emit({ message: msg, done: false });
+      }
+    }
+  }
+  const durNs = Math.max(1, Date.now() - t0) * 1_000_000;
+  await emit({ message: { role: "assistant", content: "" }, done: true, prompt_eval_count: promptTok, eval_count: evalCount, eval_duration: durNs });
+  return evalCount;
 }
 
 // ===== COLAB PRO 24/7 ORCHESTRATOR =====
@@ -225,11 +298,15 @@ async function getColabToken(env) {
   return (await r.json()).access_token;
 }
 
-async function colabFetch(tok, path, { method = "GET", headers = {}, params = {}, body = null } = {}) {
+async function colabFetch(tok, path, { method = "GET", headers = {}, params = {}, body = null, timeoutMs = 25000 } = {}) {
   const u = new URL(path, COLAB_DOMAIN);
   u.searchParams.set("authuser", "0");
   for (const [k, v] of Object.entries(params)) if (v != null) u.searchParams.set(k, String(v));
-  const init = { method, headers: { Authorization: `Bearer ${tok}`, Accept: "application/json", "X-Colab-Client-Agent": "colab-cli", ...headers } };
+  const init = {
+    method,
+    headers: { Authorization: `Bearer ${tok}`, Accept: "application/json", "X-Colab-Client-Agent": "colab-cli", ...headers },
+    signal: AbortSignal.timeout(timeoutMs),
+  };
   if (method === "POST") init.body = body ?? "{}";
   const r = await fetch(u.toString(), init);
   const raw = await r.text();
@@ -249,13 +326,13 @@ async function refreshCcu(env) {
   } catch {}
 }
 
-async function checkTunnel(rt) {
+async function checkTunnel(rt, timeoutMs = 3500) {
   if (!rt?.tunnel_url) return null;
   try {
     const t0 = Date.now();
     const r = await fetch(`${rt.tunnel_url}/api/vm-stats`, {
       headers: rt.session_token ? { Authorization: `Bearer ${rt.session_token}` } : {},
-      signal: AbortSignal.timeout(4500),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     if (!r.ok) return null;
     return { ...(await r.json()), latency_ms: Date.now() - t0 };
@@ -265,16 +342,23 @@ async function checkTunnel(rt) {
 async function launchBootstrap(proxyUrl, proxyTok, env, sessTok, rt) {
   const base = proxyUrl.replace(/\/$/, "");
   const hdrs = { "X-Colab-Runtime-Proxy-Token": proxyTok, "X-Colab-Client-Agent": "colab-cli", "Content-Type": "application/json" };
-  let kid = "";
-  const lr = await fetch(`${base}/api/kernels`, { headers: hdrs });
+  let kid = "", created = false;
+  const lr = await fetch(`${base}/api/kernels`, { headers: hdrs, signal: AbortSignal.timeout(12000) });
   if (lr.ok) { const ks = await lr.json(); if (Array.isArray(ks) && ks.length) kid = ks[0].id; }
   if (!kid) {
-    const sr = await fetch(`${base}/api/kernels`, { method: "POST", headers: hdrs, body: JSON.stringify({ name: "python3" }) });
+    const sr = await fetch(`${base}/api/kernels`, { method: "POST", headers: hdrs, body: JSON.stringify({ name: "python3" }), signal: AbortSignal.timeout(12000) });
     if (!sr.ok) throw new Error(`Kernel start ${sr.status}`);
     kid = (await sr.json()).id;
+    created = true;
   }
+  if (created) await new Promise(r => setTimeout(r, 700));
+
+  const sessId = crypto.randomUUID();
   const wsUrl = new URL(`${base}/api/kernels/${kid}/channels`);
+  wsUrl.searchParams.set("session_id", sessId);
+  wsUrl.searchParams.set("token", proxyTok);
   wsUrl.searchParams.set("colab-runtime-proxy-token", proxyTok);
+
   const wsResp = await fetch(wsUrl.toString(), {
     headers: { Upgrade: "websocket", "X-Colab-Runtime-Proxy-Token": proxyTok, "X-Colab-Client-Agent": "colab-cli" },
   });
@@ -285,7 +369,22 @@ async function launchBootstrap(proxyUrl, proxyTok, env, sessTok, rt) {
   const code = `
 import os, subprocess, urllib.request
 subprocess.run("pkill -f aisc_cloud_boot.py 2>/dev/null || true", shell=True)
-urllib.request.urlretrieve("${RAW_BASE}/colab_cloud_bootstrap.py", "/tmp/aisc_cloud_boot.py")
+data = None
+for url, hdrs in [
+    ("https://api.github.com/repos/Theo-vl/ColabAI/contents/colab-cloud-worker/colab_cloud_bootstrap.py", {"Accept": "application/vnd.github.raw", "User-Agent": "AISC-Colab/2.2"}),
+    ("${RAW_BASE}/colab_cloud_bootstrap.py?v=${Date.now()}", {"User-Agent": "AISC-Colab/2.2"}),
+]:
+    try:
+        req = urllib.request.Request(url, headers=hdrs)
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            data = resp.read()
+        if data:
+            break
+    except Exception as e:
+        print("DL_WARN:", e)
+if not data:
+    raise RuntimeError("Impossible de telecharger colab_cloud_bootstrap.py")
+open("/tmp/aisc_cloud_boot.py", "wb").write(data)
 env = os.environ.copy()
 env["AISC_WORKER_URL"] = ${JSON.stringify(env.WORKER_ORIGIN || "https://colab-ai.casimir9189.workers.dev")}
 env["AISC_INTERNAL_SECRET"] = ${JSON.stringify(env.INTERNAL_SECRET)}
@@ -295,23 +394,44 @@ env["AISC_IDLE_SEC"] = "${rt.idle_timeout_sec || 300}"
 subprocess.Popen(["nohup", "python3", "/tmp/aisc_cloud_boot.py"], env=env, stdout=open("/tmp/aisc_boot.log", "w"), stderr=subprocess.STDOUT, start_new_session=True)
 print("AISC_DETACHED_OK")
 `;
+
   const msgId = crypto.randomUUID();
   ws.send(JSON.stringify({
-    header: { msg_id: msgId, username: "colab", session: crypto.randomUUID(), msg_type: "execute_request", version: "5.3" },
-    parent_header: {}, metadata: {}, channel: "shell",
-    content: { code, silent: false, store_history: false, user_expressions: {}, allow_stdin: false },
+    header: {
+      msg_id: msgId, username: "colab", session: sessId,
+      date: new Date().toISOString(), msg_type: "execute_request", version: "5.3",
+    },
+    parent_header: {},
+    metadata: {},
+    buffers: [],
+    channel: "shell",
+    content: { code, silent: false, store_history: false, user_expressions: {}, allow_stdin: false, stop_on_error: true },
   }));
+
+  let stdout = "", pyErr = "";
   await new Promise(resolve => {
-    const t = setTimeout(() => { try { ws.close(); } catch {} resolve(); }, 7000);
+    const t = setTimeout(() => { try { ws.close(); } catch {} resolve(); }, 18000);
     ws.addEventListener("message", ev => {
       try {
         const m = JSON.parse(typeof ev.data === "string" ? ev.data : "");
-        if (m.parent_header?.msg_id === msgId && m.header?.msg_type === "status" && m.content?.execution_state === "idle") {
-          clearTimeout(t); try { ws.close(); } catch {} resolve();
+        if (m.parent_header?.msg_id !== msgId) return;
+        const mt = m.header?.msg_type;
+        if (mt === "stream") stdout += m.content?.text || "";
+        if (mt === "error") pyErr = `${m.content?.ename || "Error"}: ${m.content?.evalue || ""}`;
+        if ((mt === "status" && m.content?.execution_state === "idle") || mt === "execute_reply") {
+          if (mt === "execute_reply" && m.content?.status === "error") pyErr = pyErr || `${m.content?.ename}: ${m.content?.evalue}`;
+          if (mt === "status" && m.content?.execution_state === "idle") {
+            clearTimeout(t); try { ws.close(); } catch {} resolve();
+          }
         }
       } catch {}
     });
+    ws.addEventListener("error", () => { clearTimeout(t); resolve(); });
+    ws.addEventListener("close", () => { clearTimeout(t); resolve(); });
   });
+
+  if (pyErr) throw new Error(`Bootstrap Python: ${pyErr}`);
+  if (!stdout.includes("AISC_DETACHED_OK")) throw new Error(`Kernel sans réponse (${stdout.trim().slice(0, 120) || "timeout WS"})`);
 }
 
 async function wakeColab(env) {
@@ -319,7 +439,7 @@ async function wakeColab(env) {
   const alive = await checkTunnel(rt);
   if (alive) {
     await setRt(env, {
-      phase: "ready", phase_label: "Serveur prêt", progress: 100,
+      phase: "ready", phase_label: `Colab ${(alive.gpu_name || rt.gpu_name || "GPU").replace("Tesla ", "")} prêt`, progress: 100,
       gpu_name: alive.gpu_name || rt.gpu_name, vram_used_mb: alive.vram_used_mb || 0, vram_total_mb: alive.vram_total_mb || rt.vram_total_mb,
       fast_model: alive.fast_model || rt.fast_model, chat_model: alive.chat_model || rt.chat_model, coder_model: alive.coder_model || rt.coder_model,
       last_activity_ts: Date.now(),
@@ -327,7 +447,7 @@ async function wakeColab(env) {
     return { ok: true, alreadyReady: true };
   }
   const busy = ["booting", "installing", "starting_ollama", "downloading", "prewarming", "connecting"];
-  if (busy.includes(rt.phase) && Date.now() - (rt.updated_at || 0) < 180_000) return { ok: true, waking: true };
+  if (busy.includes(rt.phase) && Date.now() - (rt.updated_at || 0) < 90_000) return { ok: true, waking: true };
 
   await setRt(env, { phase: "booting", phase_label: "Réveil Google Colab…", detail: "Allocation GPU en cours…", progress: 10, last_activity_ts: Date.now() }, "Réveil Colab");
   try {
@@ -344,10 +464,11 @@ async function wakeColab(env) {
       for (const acc of order) {
         await setRt(env, { phase: "booting", phase_label: `Allocation GPU ${acc}…`, detail: `Demande GPU ${acc} sur Colab Pro…`, progress: 14 });
         try {
+          const tmo = acc === "T4" ? 25000 : 12000;
           const nbh = crypto.randomUUID().replace(/-/g, "_") + "........";
-          const g = await colabFetch(tok, `${TUN_ENDPOINT}/assign`, { params: { nbh, variant: "GPU", accelerator: acc } });
+          const g = await colabFetch(tok, `${TUN_ENDPOINT}/assign`, { params: { nbh, variant: "GPU", accelerator: acc }, timeoutMs: tmo });
           if (g.runtimeProxyInfo) { proxyInfo = g.runtimeProxyInfo; endpoint = g.endpoint; gpu = acc; break; }
-          const p = await colabFetch(tok, `${TUN_ENDPOINT}/assign`, { method: "POST", params: { nbh, variant: "GPU", accelerator: acc }, headers: { "X-Goog-Colab-Token": g.token } });
+          const p = await colabFetch(tok, `${TUN_ENDPOINT}/assign`, { method: "POST", params: { nbh, variant: "GPU", accelerator: acc }, headers: { "X-Goog-Colab-Token": g.token }, timeoutMs: tmo });
           if (p.runtimeProxyInfo) { proxyInfo = p.runtimeProxyInfo; endpoint = p.endpoint; gpu = p.accelerator || acc; break; }
         } catch (e) { lastErr = e.message; }
       }
@@ -357,11 +478,12 @@ async function wakeColab(env) {
       }
     }
     const sessTok = b64uEnc(crypto.getRandomValues(new Uint8Array(24)));
-    await setRt(env, { phase: "installing", phase_label: `Démarrage ${gpu}…`, detail: "Initialisation du serveur IA sur Colab…", progress: 22, endpoint, gpu_name: gpu, session_token: sessTok, tunnel_url: "", last_activity_ts: Date.now() }, `GPU ${gpu} prêt`);
+    await setRt(env, { phase: "installing", phase_label: `Démarrage ${gpu}…`, detail: "Lancement rapide sur Google Colab…", progress: 22, endpoint, gpu_name: gpu, session_token: sessTok, tunnel_url: "", last_activity_ts: Date.now() }, `GPU ${gpu} alloué`);
     await launchBootstrap(proxyInfo.url, proxyInfo.token, env, sessTok, rt);
+    await setRt(env, { detail: "Script lancé — installation parallèle en cours…", progress: 25 }, "Agent Colab lancé");
     return { ok: true, waking: true };
   } catch (e) {
-    await setRt(env, { phase: "error", phase_label: "Erreur réveil Colab", detail: e.message.slice(0, 200), progress: 0 }, e.message.slice(0, 80));
+    await setRt(env, { phase: "error", phase_label: "Erreur réveil Colab", detail: e.message.slice(0, 200), progress: 0 }, e.message.slice(0, 90));
     return { ok: false, error: e.message };
   }
 }
@@ -379,14 +501,14 @@ async function stopColab(env, reason = "Veille automatique") {
     }
   } catch {}
   await setRt(env, {
-    phase: "sleeping", phase_label: "En veille (0.00 CU/h)",
-    detail: `${reason}. GPU éteint. Envoyez un message pour le réveiller automatiquement.`,
+    phase: "sleeping", phase_label: "Instantané prêt · Colab en veille",
+    detail: `${reason}. Mode Instantané (< 1 s · 0 CU) prêt. GPU Colab éteint (0.00 CU/h).`,
     progress: 0, tunnel_url: "", session_token: "", endpoint: "", gpu_name: "", vram_used_mb: 0, last_activity_ts: 0,
   }, "GPU coupé (0.00 CU/h)");
   await refreshCcu(env);
 }
 
-function snap(rt, user = null, usage = null) {
+function snap(rt, env, user = null, usage = null) {
   let maxCtx = { fast: 131072, chat: 65536, coder: 65536 }, events = [];
   try { maxCtx = JSON.parse(rt.max_ctx_json || "{}"); } catch {}
   try { events = JSON.parse(rt.events_json || "[]"); } catch {}
@@ -395,13 +517,17 @@ function snap(rt, user = null, usage = null) {
   const effRate = rt.cu_rate > 0 ? rt.cu_rate : ((rt.gpu_name || "").includes("L4") ? 4.82 : ((rt.gpu_name || "").includes("A100") ? 11.77 : 1.32));
   const hrsLeft = (typeof rt.cu_balance === "number" && effRate > 0) ? Math.round((rt.cu_balance / effRate) * 10) / 10 : null;
   const uniq = [...new Set([rt.chat_model, rt.coder_model, rt.fast_model].filter(Boolean))];
+  const instantReady = Boolean(env.AI);
+  const effLabel = (rt.phase === "sleeping" && instantReady) ? "Instantané prêt · Colab en veille" : rt.phase_label;
+  const effDetail = (rt.phase === "sleeping" && instantReady) ? "Mode Instantané (< 1 s · 0 CU) actif. GPU Colab éteint (0.00 CU/h)." : rt.detail;
   return {
-    mode: "cloudflare-24-7", phase: rt.phase, phase_label: rt.phase_label, detail: rt.detail, progress: rt.progress,
-    latency_ms: rt.phase === "ready" ? 80 : null, fast_model: rt.fast_model, chat_model: rt.chat_model, coder_model: rt.coder_model,
+    mode: "cloudflare-hybrid-24-7", instant_ready: instantReady, phase: rt.phase, phase_label: effLabel, detail: effDetail, progress: rt.progress,
+    latency_ms: rt.phase === "ready" ? 80 : (instantReady ? 45 : null),
+    fast_model: rt.fast_model, chat_model: rt.chat_model, coder_model: rt.coder_model,
     heavy_model: rt.coder_model, max_ctx: maxCtx, preferred_ctx: rt.preferred_ctx || 0, models: uniq,
     preferred_gpu: rt.preferred_gpu || "auto", idle_timeout_sec: rt.idle_timeout_sec || 300, is_admin: user?.role === "admin",
     user: user ? { id: user.id, email: user.email, name: user.name, photo_url: user.photo_url, role: user.role, monthly_limit_min: user.monthly_limit_min, used_seconds: usage?.used_seconds || 0, month_ym: usage?.month_ym || monthYM() } : null,
-    quota: { gpu_name: rt.gpu_name || (rt.phase === "sleeping" ? "Arrêté" : "GPU"), vram_used_mb: rt.vram_used_mb || 0, vram_total_mb: rt.vram_total_mb || 0, initial_cu: 200.0, remaining_cu: rt.cu_balance, cu_per_hour: rt.cu_rate || 0, hours_left: hrsLeft, active_assignments: rt.active_assignments || 0, idle_timeout_sec: rt.idle_timeout_sec || 300, idle_remaining_sec: idleRem },
+    quota: { gpu_name: rt.gpu_name || (instantReady ? "Instantané" : "Arrêté"), vram_used_mb: rt.vram_used_mb || 0, vram_total_mb: rt.vram_total_mb || 0, initial_cu: 200.0, remaining_cu: rt.cu_balance, cu_per_hour: rt.cu_rate || 0, hours_left: hrsLeft, active_assignments: rt.active_assignments || 0, idle_timeout_sec: rt.idle_timeout_sec || 300, idle_remaining_sec: idleRem },
     events,
   };
 }
@@ -414,12 +540,12 @@ export default {
     if (rt.phase === "ready") {
       const alive = await checkTunnel(rt);
       if (!alive) {
-        await setRt(env, { phase: "sleeping", phase_label: "En veille (0.00 CU/h)", detail: "Runtime arrêté. Envoyez un message pour réveiller.", progress: 0, tunnel_url: "", session_token: "", gpu_name: "", vram_used_mb: 0, last_activity_ts: 0 }, "Runtime arrêté");
+        await setRt(env, { phase: "sleeping", phase_label: "Instantané prêt · Colab en veille", detail: "GPU arrêté (0.00 CU/h). Mode Instantané (< 1 s) actif.", progress: 0, tunnel_url: "", session_token: "", gpu_name: "", vram_used_mb: 0, last_activity_ts: 0 }, "Runtime arrêté");
         await refreshCcu(env);
       } else if (rt.idle_timeout_sec > 0 && rt.last_activity_ts > 0 && (now - rt.last_activity_ts) >= rt.idle_timeout_sec * 1000) {
         await stopColab(env, `Veille auto (${Math.round(rt.idle_timeout_sec / 60)} min d'inactivité)`);
       }
-    } else if (rt.phase !== "sleeping" && rt.phase !== "error" && (now - (rt.updated_at || 0)) > 10 * 60 * 1000) {
+    } else if (rt.phase !== "sleeping" && rt.phase !== "error" && (now - (rt.updated_at || 0)) > 8 * 60 * 1000) {
       await stopColab(env, "Nettoyage démarrage expiré");
     } else if ((now - (rt.updated_at || 0)) > 5 * 60 * 1000) {
       await refreshCcu(env);
@@ -517,20 +643,30 @@ export default {
     if (req.method === "GET" && (path === "/api/status" || path === "/backend/status" || path === "/proxy/api/status")) {
       const rt = await getRt(env);
       if (rt.cu_balance === null) ctx.waitUntil(refreshCcu(env));
-      return jsonResp(snap(rt, user, await getUsage(env, user.id)));
+      return jsonResp(snap(rt, env, user, await getUsage(env, user.id)));
     }
     if (req.method === "GET" && (path === "/api/tags" || path === "/proxy/api/tags")) {
-      const rt = await getRt(env);
-      const uniq = [...new Set([rt.chat_model, rt.coder_model, rt.fast_model].filter(Boolean))];
-      return jsonResp({ models: [{ name: "auto" }, { name: "fast" }, { name: "chat" }, { name: "coder" }, ...uniq.map(m => ({ name: m }))] });
+      const list = [
+        { name: "auto" },
+        { name: "instant-qwen" },
+        { name: "instant-gpt" },
+        { name: "instant-glm" },
+        { name: "instant-gemma" },
+        { name: "instant-coder" },
+        { name: "colab-auto" },
+        { name: "colab-fast" },
+        { name: "colab-chat" },
+        { name: "colab-coder" },
+      ];
+      return jsonResp({ models: list });
     }
     if (req.method === "POST" && (path === "/api/wake" || path === "/backend/wake")) {
       ctx.waitUntil(wakeColab(env));
-      return jsonResp(snap(await getRt(env), user, await getUsage(env, user.id)));
+      return jsonResp(snap(await getRt(env), env, user, await getUsage(env, user.id)));
     }
     if (req.method === "POST" && path === "/backend/retry") {
       await refreshCcu(env);
-      return jsonResp(snap(await getRt(env), user, await getUsage(env, user.id)));
+      return jsonResp(snap(await getRt(env), env, user, await getUsage(env, user.id)));
     }
     if (req.method === "POST" && (path === "/api/shutdown" || path === "/backend/sleep" || path === "/proxy/api/shutdown")) {
       if (user.role !== "admin") return jsonResp({ error: "Admin uniquement." }, 403);
@@ -545,7 +681,7 @@ export default {
       if (["auto", "L4", "T4", "A100"].includes(b.preferred_gpu)) f.preferred_gpu = b.preferred_gpu;
       if ([0, 16384, 32768, 65536, 131072, 262144].includes(Number(b.preferred_ctx))) f.preferred_ctx = Number(b.preferred_ctx);
       if (Object.keys(f).length) await setRt(env, f, "Config MAJ");
-      return jsonResp(snap(await getRt(env), user, await getUsage(env, user.id)));
+      return jsonResp(snap(await getRt(env), env, user, await getUsage(env, user.id)));
     }
 
     if (req.method === "GET" && path === "/api/admin/users") {
@@ -623,7 +759,7 @@ export default {
 
       ctx.waitUntil((async () => {
         const t0 = Date.now();
-        let evalCount = 0;
+        let evalCount = 0, usedColab = false;
         try {
           if (useWeb) {
             const uMsgs = (payload.messages || []).filter(m => m.role === "user");
@@ -638,30 +774,58 @@ export default {
               }
             }
           }
+
+          const rm = (payload.model || "auto").trim();
+          const isExplicitInstant = Boolean(INSTANT_MODELS[rm]) || rm === "instant";
+          const isExplicitColab = rm.startsWith("colab-") || ["fast", "chat", "coder", "heavy"].includes(rm) || rm.includes("/");
+
           let rt = await getRt(env);
-          let alive = await checkTunnel(rt);
+          let alive = (rt.phase === "ready" && rt.tunnel_url) ? await checkTunnel(rt, 1800) : null;
+
+          // FAST PATH (< 1s): Instant Cloudflare Workers AI when requested OR when "auto" and Colab is asleep!
+          const tryInstant = Boolean(env.AI) && (isExplicitInstant || (!isExplicitColab && !alive));
+          if (tryInstant) {
+            let cfKey = rm === "instant" ? "instant-qwen" : rm;
+            if (!INSTANT_MODELS[cfKey]) {
+              const t = classifyPrompt(payload);
+              cfKey = t === "coder" ? "instant-coder" : (t === "fast" ? "instant-glm" : "instant-qwen");
+            }
+            try {
+              evalCount = await streamWorkersAi(env, cfKey, payload, emit);
+              return;
+            } catch (aiErr) {
+              if (isExplicitInstant) {
+                await emit({ status_phase: "booting", status_label: "Bascule sur Colab Pro…", status_detail: `Cloudflare AI occupé (${String(aiErr.message || "").slice(0, 80)}) — réveil Colab…`, status_progress: 15 });
+              }
+            }
+          }
+
+          // COLAB PRO UNCENSORED GPU PATH
+          usedColab = true;
           if (!alive) {
             const w = await wakeColab(env);
             if (!w.ok) { await emit({ message: { role: "assistant", content: `Impossible de réveiller Colab : ${w.error}` }, done: true }); return; }
-            const deadline = Date.now() + 260_000;
+            const deadline = Date.now() + 240_000;
             let lastSig = "";
             while (Date.now() < deadline) {
               rt = await getRt(env);
-              const sig = `${rt.phase}|${rt.progress}|${rt.phase_label}`;
+              const sig = `${rt.phase}|${rt.progress}|${rt.phase_label}|${rt.detail}`;
               if (sig !== lastSig) { lastSig = sig; await emit({ status_phase: rt.phase, status_label: rt.phase_label, status_detail: rt.detail, status_progress: rt.progress }); }
-              if (rt.phase === "ready" && rt.tunnel_url) { alive = await checkTunnel(rt); if (alive) break; }
+              if (rt.phase === "ready" && rt.tunnel_url) { alive = await checkTunnel(rt, 4500); if (alive) break; }
               if (rt.phase === "error") { await emit({ message: { role: "assistant", content: `Erreur Colab : ${rt.detail}` }, done: true }); return; }
-              await new Promise(r => setTimeout(r, 1800));
+              await new Promise(r => setTimeout(r, 1500));
             }
-            if (!alive) { await emit({ message: { role: "assistant", content: "Réveil Colab expiré. Réessayez dans un instant." }, done: true }); return; }
+            if (!alive) { await emit({ message: { role: "assistant", content: "Réveil Colab expiré. Réessayez dans un instant ou utilisez le mode Instantané." }, done: true }); return; }
           }
 
-          const rm = (payload.model || "auto").trim();
           let tier = "chat", chosen = rt.chat_model;
-          if (rm === "auto") { tier = classifyPrompt(payload); chosen = tier === "fast" ? rt.fast_model : (tier === "coder" ? rt.coder_model : rt.chat_model); if (tier === "fast") payload.think = false; }
-          else if (rm === "fast") { tier = "fast"; chosen = rt.fast_model; payload.think = false; }
-          else if (rm === "chat") { tier = "chat"; chosen = rt.chat_model; }
-          else if (rm === "coder" || rm === "heavy") { tier = "coder"; chosen = rt.coder_model; }
+          if (rm === "auto" || rm === "colab-auto") {
+            tier = classifyPrompt(payload);
+            chosen = tier === "fast" ? rt.fast_model : (tier === "coder" ? rt.coder_model : rt.chat_model);
+            if (tier === "fast") payload.think = false;
+          } else if (rm === "fast" || rm === "colab-fast") { tier = "fast"; chosen = rt.fast_model; payload.think = false; }
+          else if (rm === "chat" || rm === "colab-chat") { tier = "chat"; chosen = rt.chat_model; }
+          else if (rm === "coder" || rm === "heavy" || rm === "colab-coder") { tier = "coder"; chosen = rt.coder_model; }
           else { chosen = rm; tier = rm === rt.fast_model ? "fast" : (rm === rt.coder_model ? "coder" : "chat"); }
 
           let maxMap = { fast: 131072, chat: 65536, coder: 65536 };
@@ -691,8 +855,8 @@ export default {
         } catch (err) {
           try { await emit({ message: { role: "assistant", content: `Erreur cloud : ${err.message}` }, done: true }); } catch {}
         } finally {
-          await addUsage(env, user.id, Math.max(5, Math.round((Date.now() - t0) / 1000)), evalCount);
-          await setRt(env, { last_activity_ts: Date.now() });
+          await addUsage(env, user.id, Math.max(2, Math.round((Date.now() - t0) / 1000)), evalCount);
+          if (usedColab) await setRt(env, { last_activity_ts: Date.now() });
           try { await writer.close(); } catch {}
         }
       })());

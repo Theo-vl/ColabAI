@@ -332,10 +332,10 @@
           <svg viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
         </button>
         <div class="model-popover" id="modelPopover">
-          <div class="popover-section">Routage intelligent (3 niveaux)</div>
+          <div class="popover-section">Instantané (&lt; 1 s · 0 CU Colab)</div>
           <div id="popoverModes"></div>
           <div style="height:1px;background:var(--border);margin:4px 6px;"></div>
-          <div class="popover-section">Modèles sur Colab</div>
+          <div class="popover-section">Colab Pro · 100 % Sans Filtre (GPU Privé)</div>
           <div id="popoverModels"></div>
         </div>
       </div>
@@ -509,10 +509,16 @@
       return h > 0 ? `${h}h ${String(rm).padStart(2,"0")}m` : `${rm}m`;
     }
     function fmtModel(name) {
-      if (!name || name === "auto") return "Auto (Adaptatif)";
-      if (name === "fast") return "Rapide · 9B";
-      if (name === "chat") return "Chat · 27B";
-      if (name === "coder") return "Code · 30B";
+      if (!name || name === "auto") return "Auto · Instantané";
+      if (name === "instant" || name === "instant-qwen") return "Instantané · Qwen 3.8 27B";
+      if (name === "instant-gpt") return "Instantané · GPT-OSS 120B";
+      if (name === "instant-glm") return "Instantané · GLM-4.7 Flash";
+      if (name === "instant-gemma") return "Instantané · Gemma 4 26B";
+      if (name === "instant-coder") return "Instantané · Qwen Coder 32B";
+      if (name === "colab-auto") return "Colab · Auto Sans Filtre";
+      if (name === "colab-fast" || name === "fast") return "Colab · Rapide 9B Sans Filtre";
+      if (name === "colab-chat" || name === "chat") return "Colab · Chat 27B Sans Filtre";
+      if (name === "colab-coder" || name === "coder") return "Colab · Code 30B Sans Filtre";
       return name.split("/").pop().replace(/-abliterated/i, "").replace(":", " ");
     }
 
@@ -839,18 +845,29 @@
     // ===== STATUS & ADMIN =====
     function renderModelPopover() {
       const modes = el("popoverModes"); modes.innerHTML = "";
-      [
-        ["auto", "Auto (Adaptatif)", "Choisit auto entre 9B, Chat 27B et Coder 30B"],
-        ["fast", "Rapide · 9B", fmtModel(state.fastModel)],
-        ["chat", "Chat & Raisonnement · 27B", fmtModel(state.chatModel)],
-        ["coder", "Code & Complexe · 30B", fmtModel(state.coderModel)]
-      ].forEach(([id, title, desc]) => {
+      const colabBox = el("popoverModels"); colabBox.innerHTML = "";
+      const addOpt = (parent, id, title, desc) => {
         const b = document.createElement("button");
         b.className = "popover-item" + (state.model === id ? " selected" : "");
         b.innerHTML = `<span><span class="p-title">${esc(title)}</span><span class="p-desc">${esc(desc)}</span></span><span class="popover-check">✓</span>`;
         b.onclick = () => { state.model = id; localStorage.setItem("cloud_model", id); el("activeModelShort").textContent = fmtModel(id); el("modelPopover").classList.remove("open"); renderModelPopover(); };
-        modes.appendChild(b);
-      });
+        parent.appendChild(b);
+      };
+      [
+        ["auto", "Auto · Instantané (< 1 s)", "Instantané 0 CU · bascule auto sur Colab si déjà actif"],
+        ["instant-qwen", "Qwen 3.8 27B · Instantané", "Chat & Raisonnement · 128K ctx · < 1 s"],
+        ["instant-gpt", "GPT-OSS 120B · Instantané", "Modèle géant 120B · Raisonnement · < 1 s"],
+        ["instant-glm", "GLM-4.7 Flash · Instantané", "Ultra rapide & économe · 128K ctx"],
+        ["instant-gemma", "Gemma 4 26B · Instantané", "Google Gemma 4 MoE · 128K ctx"],
+        ["instant-coder", "Qwen Coder 32B · Instantané", "Spécialiste code & debug · < 1 s"]
+      ].forEach(([id, t, d]) => addOpt(modes, id, t, d));
+
+      [
+        ["colab-auto", "Colab Pro · Auto Sans Filtre", "Réveil GPU auto (~30 s) · 100 % non censuré"],
+        ["colab-fast", "Colab · Rapide 9B Sans Filtre", fmtModel(state.fastModel)],
+        ["colab-chat", "Colab · Chat 27B Sans Filtre", fmtModel(state.chatModel)],
+        ["colab-coder", "Colab · Code 30B Sans Filtre", fmtModel(state.coderModel)]
+      ].forEach(([id, t, d]) => addOpt(colabBox, id, t, d));
     }
 
     async function pollStatus() {
@@ -859,8 +876,9 @@
       if (!r.ok) return;
       const s = await r.json();
       const busy = ["booting","installing","starting_ollama","downloading","prewarming","connecting"].includes(s.phase);
-      el("topDot").className = "dot " + (s.phase === "ready" ? "ready" : (busy ? "busy" : (s.phase === "error" ? "down" : "")));
-      el("topStatusTxt").textContent = s.phase === "ready" ? (s.quota?.gpu_name || "Prêt") : (busy ? `${s.progress || 15}%` : "Veille");
+      const isGreen = s.phase === "ready" || (s.phase === "sleeping" && s.instant_ready);
+      el("topDot").className = "dot " + (isGreen ? "ready" : (busy ? "busy" : (s.phase === "error" ? "down" : "")));
+      el("topStatusTxt").textContent = s.phase === "ready" ? (`Colab ${(s.quota?.gpu_name || "GPU").replace("Tesla ", "")}`) : (busy ? `Colab ${s.progress || 15}%` : (s.instant_ready ? "Instantané" : "Veille"));
       if (busy && !state.streaming) setTopProgress("pct", s.progress || 20);
       else if (!state.streaming) setTopProgress("none");
 
@@ -884,7 +902,7 @@
         el("adminServerFields").style.display = isAdmin ? "flex" : "none";
       }
       if (s.quota) {
-        el("colabSubTxt").textContent = s.phase === "ready" ? `${s.quota.gpu_name} · Actif` : (busy ? s.phase_label : "GPU en veille · 0 CU/h");
+        el("colabSubTxt").textContent = s.phase === "ready" ? `${s.quota.gpu_name.replace("Tesla ", "")} · Actif` : (busy ? s.phase_label : "Instantané actif · Colab en veille");
         el("colabCuTxt").textContent = typeof s.quota.remaining_cu === "number" ? `${s.quota.remaining_cu.toFixed(0)} CU` : "";
       }
     }
