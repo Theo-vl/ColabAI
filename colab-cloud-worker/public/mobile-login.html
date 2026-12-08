@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Connexion — Colab AI</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      min-height: 100vh; background: #171717; color: #ececec;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      display: grid; place-items: center; padding: 20px;
+    }
+    .card {
+      width: 100%; max-width: 390px; background: #212121; border: 1px solid rgba(255,255,255,0.12);
+      border-radius: 20px; padding: 26px 22px; display: flex; flex-direction: column; gap: 14px;
+    }
+    h1 { font-size: 22px; font-weight: 600; text-align: center; }
+    .sub { font-size: 13.5px; color: #9a9a9a; text-align: center; line-height: 1.5; }
+    .google-btn {
+      width: 100%; height: 46px; border-radius: 999px; border: none; background: #ffffff; color: #171717;
+      font-size: 14.5px; font-weight: 600; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 10px;
+    }
+    .google-btn:disabled { opacity: 0.6; }
+    .sep { display: flex; align-items: center; gap: 10px; color: #7a7a7a; font-size: 12px; }
+    .sep::before, .sep::after { content: ""; flex: 1; height: 1px; background: rgba(255,255,255,0.1); }
+    input {
+      width: 100%; height: 42px; padding: 0 13px; border-radius: 10px; border: 1px solid rgba(255,255,255,0.16);
+      background: #171717; color: #ececec; font-size: 14px; outline: none;
+    }
+    .btn {
+      width: 100%; height: 42px; border-radius: 999px; border: 1px solid rgba(255,255,255,0.2);
+      background: #2f2f2f; color: #ececec; font-size: 14px; font-weight: 500; cursor: pointer;
+    }
+    .switch { text-align: center; font-size: 13px; color: #9a9a9a; cursor: pointer; }
+    .switch strong { color: #ececec; }
+    .err { font-size: 12.5px; color: #f87171; text-align: center; display: none; }
+    .ok-box { display: none; flex-direction: column; gap: 10px; text-align: center; }
+    .ok-box a { display: block; padding: 12px; border-radius: 999px; background: #10a37f; color: #fff; text-decoration: none; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Colab AI</h1>
+    <p class="sub">Connectez-vous pour synchroniser vos discussions entre PC et téléphone.</p>
+
+    <div id="loginForm" style="display:flex;flex-direction:column;gap:12px;">
+      <button class="google-btn" id="googleBtn" type="button">
+        <svg width="18" height="18" viewBox="0 0 48 48"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg>
+        <span>Continuer avec Google</span>
+      </button>
+
+      <div class="sep">ou par email</div>
+
+      <input id="nameInput" type="text" placeholder="Prénom / Pseudo" style="display:none;" />
+      <input id="emailInput" type="email" placeholder="Adresse email" />
+      <input id="passInput" type="password" placeholder="Mot de passe (6+ car.)" />
+      <button class="btn" id="emailBtn" type="button">Se connecter</button>
+      <div class="switch" id="modeSwitch">Pas encore de compte ? <strong>Créer un compte</strong></div>
+    </div>
+
+    <div class="err" id="errBox"></div>
+    <div class="ok-box" id="okBox">
+      <p style="font-size:14px;color:#b4b4b4;">Connexion réussie ! Retour vers Colab AI…</p>
+      <a id="deepLinkBtn" href="#">Ouvrir l'application Colab AI</a>
+    </div>
+  </div>
+
+  <script type="module">
+    const FB_CFG = __FIREBASE_CONFIG__;
+    let registerMode = false;
+    const errBox = document.getElementById("errBox");
+    const showErr = (m) => { errBox.textContent = m; errBox.style.display = "block"; };
+
+    function completeMobileAuth(data) {
+      const u = data.user || {};
+      const qs = new URLSearchParams({
+        token: data.token || "",
+        email: u.email || "",
+        name: u.name || "",
+        photo: u.photo_url || "",
+        role: u.role || "user",
+        limit: String(u.monthly_limit_min ?? 1200),
+        used: String(u.used_seconds ?? 0)
+      });
+      const deep = "colabai://auth?" + qs.toString();
+      document.getElementById("loginForm").style.display = "none";
+      document.getElementById("okBox").style.display = "flex";
+      document.getElementById("deepLinkBtn").href = deep;
+      window.location.href = deep;
+    }
+
+    document.getElementById("modeSwitch").onclick = () => {
+      registerMode = !registerMode;
+      document.getElementById("nameInput").style.display = registerMode ? "block" : "none";
+      document.getElementById("emailBtn").textContent = registerMode ? "Créer mon compte" : "Se connecter";
+      document.getElementById("modeSwitch").innerHTML = registerMode
+        ? 'Déjà un compte ? <strong>Se connecter</strong>'
+        : 'Pas encore de compte ? <strong>Créer un compte</strong>';
+    };
+
+    document.getElementById("emailBtn").onclick = async () => {
+      errBox.style.display = "none";
+      const email = document.getElementById("emailInput").value.trim();
+      const password = document.getElementById("passInput").value;
+      const name = document.getElementById("nameInput").value.trim();
+      const ep = registerMode ? "/api/auth/register" : "/api/auth/login";
+      const r = await fetch(ep, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email, password, name }) });
+      const d = await r.json();
+      if (!r.ok) { showErr(d.error || "Erreur de connexion"); return; }
+      completeMobileAuth(d);
+    };
+
+    if (FB_CFG && FB_CFG.apiKey) {
+      const [{ initializeApp }, { getAuth, GoogleAuthProvider, signInWithPopup, signInWithRedirect, getRedirectResult }] = await Promise.all([
+        import("https://www.gstatic.com/firebasejs/11.3.1/firebase-app.js"),
+        import("https://www.gstatic.com/firebasejs/11.3.1/firebase-auth.js"),
+      ]);
+      const app = initializeApp(FB_CFG);
+      const auth = getAuth(app);
+      const provider = new GoogleAuthProvider();
+      provider.setCustomParameters({ prompt: "select_account" });
+
+      async function exchangeFirebaseUser(fbUser) {
+        const idToken = await fbUser.getIdToken();
+        const r = await fetch("/api/auth/firebase", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ idToken }) });
+        const d = await r.json();
+        if (!r.ok) { showErr(d.error || "Erreur Google Sign-In"); return; }
+        completeMobileAuth(d);
+      }
+
+      try {
+        const red = await getRedirectResult(auth);
+        if (red && red.user) await exchangeFirebaseUser(red.user);
+      } catch (e) { showErr(e.message); }
+
+      document.getElementById("googleBtn").onclick = async () => {
+        errBox.style.display = "none";
+        try {
+          const res = await signInWithPopup(auth, provider);
+          if (res && res.user) await exchangeFirebaseUser(res.user);
+        } catch (e) {
+          if (String(e.code || "").includes("popup")) {
+            await signInWithRedirect(auth, provider);
+          } else {
+            showErr(e.message || "Connexion Google annulée.");
+          }
+        }
+      };
+    } else {
+      document.getElementById("googleBtn").style.display = "none";
+    }
+  </script>
+</body>
+</html>

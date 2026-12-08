@@ -1,160 +1,4 @@
-export const MOBILE_LOGIN_HTML = `<!DOCTYPE html>
-<html lang="fr">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Connexion — Colab AI</title>
-  <style>
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    body {
-      min-height: 100vh; background: #171717; color: #ececec;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      display: grid; place-items: center; padding: 20px;
-    }
-    .card {
-      width: 100%; max-width: 390px; background: #212121; border: 1px solid rgba(255,255,255,0.12);
-      border-radius: 20px; padding: 26px 22px; display: flex; flex-direction: column; gap: 14px;
-    }
-    h1 { font-size: 22px; font-weight: 600; text-align: center; }
-    .sub { font-size: 13.5px; color: #9a9a9a; text-align: center; line-height: 1.5; }
-    .google-btn {
-      width: 100%; height: 46px; border-radius: 999px; border: none; background: #ffffff; color: #171717;
-      font-size: 14.5px; font-weight: 600; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 10px;
-    }
-    .google-btn:disabled { opacity: 0.6; }
-    .sep { display: flex; align-items: center; gap: 10px; color: #7a7a7a; font-size: 12px; }
-    .sep::before, .sep::after { content: ""; flex: 1; height: 1px; background: rgba(255,255,255,0.1); }
-    input {
-      width: 100%; height: 42px; padding: 0 13px; border-radius: 10px; border: 1px solid rgba(255,255,255,0.16);
-      background: #171717; color: #ececec; font-size: 14px; outline: none;
-    }
-    .btn {
-      width: 100%; height: 42px; border-radius: 999px; border: 1px solid rgba(255,255,255,0.2);
-      background: #2f2f2f; color: #ececec; font-size: 14px; font-weight: 500; cursor: pointer;
-    }
-    .switch { text-align: center; font-size: 13px; color: #9a9a9a; cursor: pointer; }
-    .switch strong { color: #ececec; }
-    .err { font-size: 12.5px; color: #f87171; text-align: center; display: none; }
-    .ok-box { display: none; flex-direction: column; gap: 10px; text-align: center; }
-    .ok-box a { display: block; padding: 12px; border-radius: 999px; background: #10a37f; color: #fff; text-decoration: none; font-weight: 600; }
-  </style>
-</head>
-<body>
-  <div class="card">
-    <h1>Colab AI</h1>
-    <p class="sub">Connectez-vous pour synchroniser vos discussions entre PC et téléphone.</p>
-
-    <div id="loginForm" style="display:flex;flex-direction:column;gap:12px;">
-      <button class="google-btn" id="googleBtn" type="button">
-        <svg width="18" height="18" viewBox="0 0 48 48"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg>
-        <span>Continuer avec Google</span>
-      </button>
-
-      <div class="sep">ou par email</div>
-
-      <input id="nameInput" type="text" placeholder="Prénom / Pseudo" style="display:none;" />
-      <input id="emailInput" type="email" placeholder="Adresse email" />
-      <input id="passInput" type="password" placeholder="Mot de passe (6+ car.)" />
-      <button class="btn" id="emailBtn" type="button">Se connecter</button>
-      <div class="switch" id="modeSwitch">Pas encore de compte ? <strong>Créer un compte</strong></div>
-    </div>
-
-    <div class="err" id="errBox"></div>
-    <div class="ok-box" id="okBox">
-      <p style="font-size:14px;color:#b4b4b4;">Connexion réussie ! Retour vers Colab AI…</p>
-      <a id="deepLinkBtn" href="#">Ouvrir l'application Colab AI</a>
-    </div>
-  </div>
-
-  <script type="module">
-    const FB_CFG = __FIREBASE_CONFIG__;
-    let registerMode = false;
-    const errBox = document.getElementById("errBox");
-    const showErr = (m) => { errBox.textContent = m; errBox.style.display = "block"; };
-
-    function completeMobileAuth(data) {
-      const u = data.user || {};
-      const qs = new URLSearchParams({
-        token: data.token || "",
-        email: u.email || "",
-        name: u.name || "",
-        photo: u.photo_url || "",
-        role: u.role || "user",
-        limit: String(u.monthly_limit_min ?? 1200),
-        used: String(u.used_seconds ?? 0)
-      });
-      const deep = "colabai://auth?" + qs.toString();
-      document.getElementById("loginForm").style.display = "none";
-      document.getElementById("okBox").style.display = "flex";
-      document.getElementById("deepLinkBtn").href = deep;
-      window.location.href = deep;
-    }
-
-    document.getElementById("modeSwitch").onclick = () => {
-      registerMode = !registerMode;
-      document.getElementById("nameInput").style.display = registerMode ? "block" : "none";
-      document.getElementById("emailBtn").textContent = registerMode ? "Créer mon compte" : "Se connecter";
-      document.getElementById("modeSwitch").innerHTML = registerMode
-        ? 'Déjà un compte ? <strong>Se connecter</strong>'
-        : 'Pas encore de compte ? <strong>Créer un compte</strong>';
-    };
-
-    document.getElementById("emailBtn").onclick = async () => {
-      errBox.style.display = "none";
-      const email = document.getElementById("emailInput").value.trim();
-      const password = document.getElementById("passInput").value;
-      const name = document.getElementById("nameInput").value.trim();
-      const ep = registerMode ? "/api/auth/register" : "/api/auth/login";
-      const r = await fetch(ep, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email, password, name }) });
-      const d = await r.json();
-      if (!r.ok) { showErr(d.error || "Erreur de connexion"); return; }
-      completeMobileAuth(d);
-    };
-
-    if (FB_CFG && FB_CFG.apiKey) {
-      const [{ initializeApp }, { getAuth, GoogleAuthProvider, signInWithPopup, signInWithRedirect, getRedirectResult }] = await Promise.all([
-        import("https://www.gstatic.com/firebasejs/11.3.1/firebase-app.js"),
-        import("https://www.gstatic.com/firebasejs/11.3.1/firebase-auth.js"),
-      ]);
-      const app = initializeApp(FB_CFG);
-      const auth = getAuth(app);
-      const provider = new GoogleAuthProvider();
-      provider.setCustomParameters({ prompt: "select_account" });
-
-      async function exchangeFirebaseUser(fbUser) {
-        const idToken = await fbUser.getIdToken();
-        const r = await fetch("/api/auth/firebase", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ idToken }) });
-        const d = await r.json();
-        if (!r.ok) { showErr(d.error || "Erreur Google Sign-In"); return; }
-        completeMobileAuth(d);
-      }
-
-      try {
-        const red = await getRedirectResult(auth);
-        if (red && red.user) await exchangeFirebaseUser(red.user);
-      } catch (e) { showErr(e.message); }
-
-      document.getElementById("googleBtn").onclick = async () => {
-        errBox.style.display = "none";
-        try {
-          const res = await signInWithPopup(auth, provider);
-          if (res && res.user) await exchangeFirebaseUser(res.user);
-        } catch (e) {
-          if (String(e.code || "").includes("popup")) {
-            await signInWithRedirect(auth, provider);
-          } else {
-            showErr(e.message || "Connexion Google annulée.");
-          }
-        }
-      };
-    } else {
-      document.getElementById("googleBtn").style.display = "none";
-    }
-  </script>
-</body>
-</html>`;
-
-export const INDEX_HTML = `<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="fr">
 <head>
   <meta charset="UTF-8" />
@@ -662,7 +506,7 @@ export const INDEX_HTML = `<!DOCTYPE html>
       const m = Math.floor((sec || 0) / 60);
       const h = Math.floor(m / 60);
       const rm = m % 60;
-      return h > 0 ? \`\${h}h \${String(rm).padStart(2,"0")}m\` : \`\${rm}m\`;
+      return h > 0 ? `${h}h ${String(rm).padStart(2,"0")}m` : `${rm}m`;
     }
     function fmtModel(name) {
       if (!name || name === "auto") return "Auto (Adaptatif)";
@@ -682,18 +526,18 @@ export const INDEX_HTML = `<!DOCTYPE html>
     function renderMd(text) {
       if (!text) return "";
       const blocks = [];
-      let p = text.replace(/\`\`\`([\\w+-]*)\\n?([\\s\\S]*?)\`\`\`/g, (_, lang, code) => {
+      let p = text.replace(/```([\w+-]*)\n?([\s\S]*?)```/g, (_, lang, code) => {
         const idx = blocks.length;
-        blocks.push({ lang: lang || "text", code: code.replace(/\\n$/, "") });
+        blocks.push({ lang: lang || "text", code: code.replace(/\n$/, "") });
         return "@@CB_" + idx + "@@";
       });
-      const lines = esc(p).split("\\n");
+      const lines = esc(p).split("\n");
       const out = [];
       for (const raw of lines) {
         const t = raw.trim();
         if (!t) continue;
         if (t.startsWith("@@CB_")) { out.push(t); continue; }
-        const inl = t.replace(/\`([^\`]+)\`/g,"<code>$1</code>").replace(/\\*\\*([^*]+)\\*\\*/g,"<strong>$1</strong>").replace(/\\*([^*]+)\\*/g,"<em>$1</em>");
+        const inl = t.replace(/`([^`]+)`/g,"<code>$1</code>").replace(/\*\*([^*]+)\*\*/g,"<strong>$1</strong>").replace(/\*([^*]+)\*/g,"<em>$1</em>");
         if (t.startsWith("### ")) out.push("<h3>"+inl.slice(4)+"</h3>");
         else if (t.startsWith("## ")) out.push("<h2>"+inl.slice(3)+"</h2>");
         else if (t.startsWith("# ")) out.push("<h1>"+inl.slice(2)+"</h1>");
@@ -703,8 +547,8 @@ export const INDEX_HTML = `<!DOCTYPE html>
       blocks.forEach((b, i) => {
         const enc = encodeURIComponent(b.code);
         const canPrev = ["html","htm","svg"].includes(b.lang.toLowerCase()) || b.code.trim().toLowerCase().startsWith("<!doctype html");
-        const prevBtn = canPrev ? \`<button class="code-act-btn" onclick="window.openArt('\${enc}')">Aperçu</button>\` : "";
-        h = h.replace("@@CB_"+i+"@@", \`<div class="code-block"><div class="code-header"><span>\${esc(b.lang)}</span><div>\${prevBtn}<button class="code-act-btn" onclick="navigator.clipboard.writeText(decodeURIComponent('\${enc}'))">Copier</button></div></div><pre><code>\${esc(b.code)}</code></pre></div>\`);
+        const prevBtn = canPrev ? `<button class="code-act-btn" onclick="window.openArt('${enc}')">Aperçu</button>` : "";
+        h = h.replace("@@CB_"+i+"@@", `<div class="code-block"><div class="code-header"><span>${esc(b.lang)}</span><div>${prevBtn}<button class="code-act-btn" onclick="navigator.clipboard.writeText(decodeURIComponent('${enc}'))">Copier</button></div></div><pre><code>${esc(b.code)}</code></pre></div>`);
       });
       return '<div class="md">'+h+'</div>';
     }
@@ -812,7 +656,7 @@ export const INDEX_HTML = `<!DOCTYPE html>
       list.forEach(c => {
         const div = document.createElement("div");
         div.className = "chat-item" + (c.id === state.currentChatId ? " active" : "");
-        div.innerHTML = \`<span class="chat-item-title">\${esc(c.title)}</span><div class="chat-item-actions"><button class="mini-icon del-btn" title="Supprimer">×</button></div>\`;
+        div.innerHTML = `<span class="chat-item-title">${esc(c.title)}</span><div class="chat-item-actions"><button class="mini-icon del-btn" title="Supprimer">×</button></div>`;
         div.querySelector(".chat-item-title").onclick = () => loadChatMessages(c.id);
         div.querySelector(".del-btn").onclick = async (e) => {
           e.stopPropagation();
@@ -829,11 +673,11 @@ export const INDEX_HTML = `<!DOCTYPE html>
     function renderMessages() {
       const box = el("chatMessages");
       if (!state.currentMessages.length) {
-        box.innerHTML = \`<div class="welcome"><h1>Comment puis-je vous aider ?</h1><div class="quick-pills">
+        box.innerHTML = `<div class="welcome"><h1>Comment puis-je vous aider ?</h1><div class="quick-pills">
           <button class="quick-pill" onclick="window.quickSend('Explique-moi un sujet complexe clairement avec des exemples.')">Expliquer un sujet</button>
           <button class="quick-pill" onclick="window.quickSend('Crée une mini-application HTML/CSS/JS interactive complète dans un seul bloc HTML.')">Créer un Artifact HTML</button>
           <button class="quick-pill" onclick="window.quickSend('Recherche les dernières actus IA open-source.', true)">Recherche Web</button>
-        </div></div>\`;
+        </div></div>`;
         return;
       }
       box.innerHTML = "";
@@ -841,20 +685,20 @@ export const INDEX_HTML = `<!DOCTYPE html>
         const row = document.createElement("div");
         row.className = "msg-row " + m.role;
         if (m.role === "user") {
-          row.innerHTML = \`<div class="user-bubble">\${esc(m.content)}</div>\`;
+          row.innerHTML = `<div class="user-bubble">${esc(m.content)}</div>`;
         } else {
-          const srcs = (m.sources || []).map(s => \`<a class="source-pill" href="\${esc(s.url)}" target="_blank"><span>\${esc(s.title)}</span></a>\`).join("");
-          row.innerHTML = \`
-            <div class="sources-strip">\${srcs}</div>
-            <div class="reasoning-wrap \${m.thinking ? "" : "hidden"}">
-              <button class="reasoning-toggle" type="button">\${m.thinkSec ? "A réfléchi pendant "+esc(m.thinkSec)+" s" : "Voir le raisonnement"}</button>
-              <div class="reasoning-body">\${esc(m.thinking || "")}</div>
+          const srcs = (m.sources || []).map(s => `<a class="source-pill" href="${esc(s.url)}" target="_blank"><span>${esc(s.title)}</span></a>`).join("");
+          row.innerHTML = `
+            <div class="sources-strip">${srcs}</div>
+            <div class="reasoning-wrap ${m.thinking ? "" : "hidden"}">
+              <button class="reasoning-toggle" type="button">${m.thinkSec ? "A réfléchi pendant "+esc(m.thinkSec)+" s" : "Voir le raisonnement"}</button>
+              <div class="reasoning-body">${esc(m.thinking || "")}</div>
             </div>
-            <div class="answer-body">\${renderMd(m.content)}</div>
+            <div class="answer-body">${renderMd(m.content)}</div>
             <div class="msg-actions">
               <button class="msg-action-btn copy-b">Copier</button>
-              <span class="msg-metrics">\${esc(m.meta || "")}</span>
-            </div>\`;
+              <span class="msg-metrics">${esc(m.meta || "")}</span>
+            </div>`;
           row.querySelector(".reasoning-toggle").onclick = () => row.querySelector(".reasoning-wrap").classList.toggle("open");
           row.querySelector(".copy-b").onclick = () => navigator.clipboard.writeText(m.content || "");
         }
@@ -874,7 +718,7 @@ export const INDEX_HTML = `<!DOCTYPE html>
       let txt = el("chatInput").value.trim();
       if (!txt && !state.attachments.length) return;
       if (state.attachments.length) {
-        txt = (txt || "Analyse ces fichiers.") + state.attachments.map(f => \`\\n\\n--- Fichier joint : \${f.name} ---\\n\\\`\\\`\\\`\\n\${f.content}\\n\\\`\\\`\\\`\`).join("");
+        txt = (txt || "Analyse ces fichiers.") + state.attachments.map(f => `\n\n--- Fichier joint : ${f.name} ---\n\`\`\`\n${f.content}\n\`\`\``).join("");
         state.attachments = [];
       }
       if (!state.currentChatId) {
@@ -930,18 +774,18 @@ export const INDEX_HTML = `<!DOCTYPE html>
           const { done, value } = await reader.read();
           if (done) break;
           buf += dec.decode(value, { stream: true });
-          const lines = buf.split("\\n"); buf = lines.pop() || "";
+          const lines = buf.split("\n"); buf = lines.pop() || "";
           for (const ln of lines) {
             if (!ln.trim()) continue;
             const ch = JSON.parse(ln);
             if (ch.web_sources) {
               aiMsg.sources = ch.web_sources;
-              srcEl.innerHTML = aiMsg.sources.map(s => \`<a class="source-pill" href="\${esc(s.url)}" target="_blank"><span>\${esc(s.title)}</span></a>\`).join("");
+              srcEl.innerHTML = aiMsg.sources.map(s => `<a class="source-pill" href="${esc(s.url)}" target="_blank"><span>${esc(s.title)}</span></a>`).join("");
               continue;
             }
             if (ch.status_phase) {
               setTopProgress("pct", ch.status_progress || 25);
-              ansEl.innerHTML = \`<div class="wake-inline"><span class="dot busy"></span><div><strong>\${esc(ch.status_label)}</strong> \${ch.status_progress ? "("+ch.status_progress+"%)" : ""}<div style="font-size:12px;color:var(--text-muted);">\${esc(ch.status_detail || "")}</div></div></div>\`;
+              ansEl.innerHTML = `<div class="wake-inline"><span class="dot busy"></span><div><strong>${esc(ch.status_label)}</strong> ${ch.status_progress ? "("+ch.status_progress+"%)" : ""}<div style="font-size:12px;color:var(--text-muted);">${esc(ch.status_detail || "")}</div></div></div>`;
               continue;
             }
             if (ch.routed_model) {
@@ -954,12 +798,12 @@ export const INDEX_HTML = `<!DOCTYPE html>
               if (!thinkT0) { thinkT0 = performance.now(); rWrap.classList.remove("hidden"); rWrap.classList.add("open"); }
               aiMsg.thinking += ch.message.thinking;
               rBody.textContent = aiMsg.thinking;
-              rTog.textContent = \`Réflexion… \${((performance.now() - thinkT0) / 1000).toFixed(1)} s\`;
+              rTog.textContent = `Réflexion… ${((performance.now() - thinkT0) / 1000).toFixed(1)} s`;
             }
             if (ch.message?.content) {
               if (thinkT0 && !aiMsg.thinkSec) {
                 aiMsg.thinkSec = ((performance.now() - thinkT0) / 1000).toFixed(1);
-                rTog.textContent = \`A réfléchi pendant \${aiMsg.thinkSec} s\`;
+                rTog.textContent = `A réfléchi pendant ${aiMsg.thinkSec} s`;
                 rWrap.classList.remove("open");
               }
               aiMsg.content += ch.message.content;
@@ -971,10 +815,10 @@ export const INDEX_HTML = `<!DOCTYPE html>
               if (ch.prompt_eval_count) {
                 const cap = state.numCtx > 0 ? state.numCtx : 65536;
                 const used = ch.prompt_eval_count + (ch.eval_count || 0);
-                el("ctxLabel").textContent = \`Ctx \${used >= 1000 ? (used/1000).toFixed(1)+"K" : used} / \${Math.round(cap/1024)}K\`;
+                el("ctxLabel").textContent = `Ctx ${used >= 1000 ? (used/1000).toFixed(1)+"K" : used} / ${Math.round(cap/1024)}K`;
                 el("ctxFill").style.width = Math.min(100, Math.max(3, Math.round(used/cap*100))) + "%";
               }
-              aiMsg.meta = rTag ? \`\${rTag} · \${sec} s\` : \`\${sec} s\`;
+              aiMsg.meta = rTag ? `${rTag} · ${sec} s` : `${sec} s`;
               metEl.textContent = aiMsg.meta;
             }
           }
@@ -1003,7 +847,7 @@ export const INDEX_HTML = `<!DOCTYPE html>
       ].forEach(([id, title, desc]) => {
         const b = document.createElement("button");
         b.className = "popover-item" + (state.model === id ? " selected" : "");
-        b.innerHTML = \`<span><span class="p-title">\${esc(title)}</span><span class="p-desc">\${esc(desc)}</span></span><span class="popover-check">✓</span>\`;
+        b.innerHTML = `<span><span class="p-title">${esc(title)}</span><span class="p-desc">${esc(desc)}</span></span><span class="popover-check">✓</span>`;
         b.onclick = () => { state.model = id; localStorage.setItem("cloud_model", id); el("activeModelShort").textContent = fmtModel(id); el("modelPopover").classList.remove("open"); renderModelPopover(); };
         modes.appendChild(b);
       });
@@ -1016,7 +860,7 @@ export const INDEX_HTML = `<!DOCTYPE html>
       const s = await r.json();
       const busy = ["booting","installing","starting_ollama","downloading","prewarming","connecting"].includes(s.phase);
       el("topDot").className = "dot " + (s.phase === "ready" ? "ready" : (busy ? "busy" : (s.phase === "error" ? "down" : "")));
-      el("topStatusTxt").textContent = s.phase === "ready" ? (s.quota?.gpu_name || "Prêt") : (busy ? \`\${s.progress || 15}%\` : "Veille");
+      el("topStatusTxt").textContent = s.phase === "ready" ? (s.quota?.gpu_name || "Prêt") : (busy ? `${s.progress || 15}%` : "Veille");
       if (busy && !state.streaming) setTopProgress("pct", s.progress || 20);
       else if (!state.streaming) setTopProgress("none");
 
@@ -1029,10 +873,10 @@ export const INDEX_HTML = `<!DOCTYPE html>
         state.user = s.user;
         el("userName").textContent = s.user.name || s.user.email;
         el("userEmail").textContent = s.user.email;
-        el("userAvatar").innerHTML = s.user.photo_url ? \`<img class="avatar" src="\${esc(s.user.photo_url)}"/>\` : esc((s.user.name || s.user.email || "?")[0].toUpperCase());
+        el("userAvatar").innerHTML = s.user.photo_url ? `<img class="avatar" src="${esc(s.user.photo_url)}"/>` : esc((s.user.name || s.user.email || "?")[0].toUpperCase());
         const lim = s.user.monthly_limit_min;
         const used = s.user.used_seconds || 0;
-        el("myQuotaTxt").textContent = lim < 0 ? \`\${fmtHours(used)} / Illimité\` : \`\${fmtHours(used)} / \${Math.round(lim/60)}h\`;
+        el("myQuotaTxt").textContent = lim < 0 ? `${fmtHours(used)} / Illimité` : `${fmtHours(used)} / ${Math.round(lim/60)}h`;
         const pct = lim < 0 ? 10 : Math.min(100, Math.round((used / Math.max(60, lim * 60)) * 100));
         el("myQuotaFill").style.width = pct + "%";
         const isAdmin = s.user.role === "admin";
@@ -1040,8 +884,8 @@ export const INDEX_HTML = `<!DOCTYPE html>
         el("adminServerFields").style.display = isAdmin ? "flex" : "none";
       }
       if (s.quota) {
-        el("colabSubTxt").textContent = s.phase === "ready" ? \`\${s.quota.gpu_name} · Actif\` : (busy ? s.phase_label : "GPU en veille · 0 CU/h");
-        el("colabCuTxt").textContent = typeof s.quota.remaining_cu === "number" ? \`\${s.quota.remaining_cu.toFixed(0)} CU\` : "";
+        el("colabSubTxt").textContent = s.phase === "ready" ? `${s.quota.gpu_name} · Actif` : (busy ? s.phase_label : "GPU en veille · 0 CU/h");
+        el("colabCuTxt").textContent = typeof s.quota.remaining_cu === "number" ? `${s.quota.remaining_cu.toFixed(0)} CU` : "";
       }
     }
 
@@ -1053,17 +897,17 @@ export const INDEX_HTML = `<!DOCTYPE html>
       const tb = el("adminUsersBody"); tb.innerHTML = "";
       (d.users || []).forEach(u => {
         const tr = document.createElement("tr");
-        tr.innerHTML = \`
-          <td><strong>\${esc(u.name || u.email)}</strong><div style="font-size:11px;color:var(--text-muted);">\${esc(u.email)}</div></td>
-          <td>\${fmtHours(u.used_seconds)} (\${u.messages_count} msg)</td>
+        tr.innerHTML = `
+          <td><strong>${esc(u.name || u.email)}</strong><div style="font-size:11px;color:var(--text-muted);">${esc(u.email)}</div></td>
+          <td>${fmtHours(u.used_seconds)} (${u.messages_count} msg)</td>
           <td><select class="lim-sel" style="background:#171717;color:#ececec;border:1px solid var(--border-strong);border-radius:6px;padding:3px 6px;">
-            <option value="300" \${u.monthly_limit_min===300?"selected":""}>5h / mois</option>
-            <option value="600" \${u.monthly_limit_min===600?"selected":""}>10h / mois</option>
-            <option value="1200" \${u.monthly_limit_min===1200?"selected":""}>20h / mois</option>
-            <option value="3000" \${u.monthly_limit_min===3000?"selected":""}>50h / mois</option>
-            <option value="-1" \${u.monthly_limit_min<0?"selected":""}>Illimité</option>
+            <option value="300" ${u.monthly_limit_min===300?"selected":""}>5h / mois</option>
+            <option value="600" ${u.monthly_limit_min===600?"selected":""}>10h / mois</option>
+            <option value="1200" ${u.monthly_limit_min===1200?"selected":""}>20h / mois</option>
+            <option value="3000" ${u.monthly_limit_min===3000?"selected":""}>50h / mois</option>
+            <option value="-1" ${u.monthly_limit_min<0?"selected":""}>Illimité</option>
           </select></td>
-          <td><button class="tiny-btn blk-btn">\${u.blocked ? "Débloquer" : "Bloquer"}</button></td>\`;
+          <td><button class="tiny-btn blk-btn">${u.blocked ? "Débloquer" : "Bloquer"}</button></td>`;
         tr.querySelector(".lim-sel").onchange = async (e) => {
           await fetch("/api/admin/users/" + encodeURIComponent(u.id), { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ monthly_limit_min: Number(e.target.value) }) });
         };
@@ -1143,4 +987,4 @@ export const INDEX_HTML = `<!DOCTYPE html>
     })();
   </script>
 </body>
-</html>`;
+</html>
