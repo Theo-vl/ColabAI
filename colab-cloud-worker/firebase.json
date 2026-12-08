@@ -1,0 +1,21 @@
+{
+  "auth": {
+    "authorizedDomains": [
+      "localhost",
+      "colab-ai-cloud-26.firebaseapp.com",
+      "colab-ai.casimir9189.workers.dev"
+    ],
+    "providers": {
+      "emailPassword": true,
+      "googleSignIn": {
+        "oAuthBrandDisplayName": "Colab AI",
+        "supportEmail": "casimir9189@gmail.com",
+        "authorizedRedirectUris": [
+          "https://colab-ai-cloud-26.firebaseapp.com/__/auth/handler",
+          "https://colab-ai.casimir9189.workers.dev",
+          "http://localhost"
+        ]
+      }
+    }
+  }
+}

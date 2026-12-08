@@ -1,0 +1,17 @@
+# Python & Runtime state
+__pycache__/
+*.pyc
+colab-chat/backend_state.json
+colab-chat/public_tunnel.log
+colab-chat/cloudflared.exe
+
+# Android Gradle build caches (ColabAI.apk is attached to GitHub Releases)
+colab-chat-android/.gradle/
+colab-chat-android/.kotlin/
+colab-chat-android/build/
+colab-chat-android/app/build/
+colab-chat-android/local.properties
+*.apk
+
+# Local test folders
+site-test/
