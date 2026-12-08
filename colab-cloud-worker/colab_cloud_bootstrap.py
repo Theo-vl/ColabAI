@@ -6,12 +6,12 @@ AUTH_TOKEN = os.environ.get("AISC_TOKEN", "").strip()
 PREFERRED_CTX = int(os.environ.get("AISC_NUM_CTX", "0") or "0")
 IDLE_SAFETY_SEC = int(os.environ.get("AISC_IDLE_SEC", "300") or "300") + 90
 
-UA = "Mozilla/5.0 (X11; Linux x86_64) AISC-Colab-Agent/2.2"
+UA = "Mozilla/5.0 (X11; Linux x86_64) AISC-Colab-Agent/3.0"
 
 state = {
     "gpu_name": "GPU", "vram_used_mb": 0, "vram_total_mb": 0,
     "fast_model": "", "chat_model": "", "coder_model": "",
-    "max_ctx": {"fast": 131072, "chat": 65536, "coder": 65536},
+    "max_ctx": {"fast": 65536, "chat": 65536, "coder": 65536},
     "tunnel_url": "", "last_activity": time.time(), "active": 0,
 }
 lock = threading.Lock()
@@ -72,10 +72,11 @@ def gpu_stats():
 
 t_boot = time.time()
 gn, vu, vt, _ = gpu_stats()
+short_gn = gn.replace("Tesla ", "")
 state["gpu_name"], state["vram_used_mb"], state["vram_total_mb"] = gn, vu, vt
-heartbeat("installing", f"Préparation {gn.replace('Tesla ', '')}…", f"Installation parallèle sur {gn} ({vt // 1024} Go VRAM)…", 28)
+heartbeat("installing", f"Préparation {short_gn}…", f"Installation des moteurs IA sur {gn} ({vt // 1024} Go VRAM)…", 26)
 
-# 1) Parallel install: cloudflared in background + zstd -> ollama (ollama installer requires zstd first!)
+# 1) Parallel install: cloudflared in background + zstd -> ollama (ollama requires zstd first!)
 install_errors = []
 
 
@@ -106,7 +107,7 @@ if not os.path.exists("/usr/local/bin/ollama"):
     sys.exit(1)
 
 log(f"Install done in {time.time() - t_boot:.1f}s")
-heartbeat("starting_ollama", "Démarrage Ollama & Tunnel…", "Flash Attention + KV Cache Q4 (contexte 64K–128K).", 42)
+heartbeat("starting_ollama", "Démarrage Ollama & Tunnel…", "Flash Attention + KV Cache Q4 (contexte max optimisé).", 42)
 
 # 2) Start Ollama server
 sh("pkill -f 'ollama serve' 2>/dev/null || true")
@@ -115,18 +116,40 @@ oenv["OLLAMA_HOST"] = "127.0.0.1:11434"
 oenv["OLLAMA_ORIGINS"] = "*"
 oenv["OLLAMA_FLASH_ATTENTION"] = "1"
 oenv["OLLAMA_KV_CACHE_TYPE"] = "q4_0"
-oenv["OLLAMA_KEEP_ALIVE"] = "5m"
+oenv["OLLAMA_KEEP_ALIVE"] = "8m"
 oenv["OLLAMA_MAX_LOADED_MODELS"] = "1"
 subprocess.Popen(["ollama", "serve"], env=oenv, stdout=open("/tmp/ollama.log", "w"), stderr=subprocess.STDOUT)
 
-# 3) Start VMProxy + cloudflared tunnel IMMEDIATELY in parallel with model pull!
+
+# 3) HTTP/1.1 Streaming-Safe VMProxy (handles chunked reqs + flushes NDJSON chunks immediately!)
 class VMProxy(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
     def _auth(self):
         return (not AUTH_TOKEN) or self.headers.get("Authorization", "") == f"Bearer {AUTH_TOKEN}"
+
+    def _read_body(self):
+        te = (self.headers.get("Transfer-Encoding") or "").lower()
+        if "chunked" in te:
+            chunks = []
+            while True:
+                line = self.rfile.readline().strip()
+                if not line:
+                    break
+                sz = int(line.split(b";", 1)[0], 16)
+                if sz == 0:
+                    self.rfile.readline()
+                    break
+                chunks.append(self.rfile.read(sz))
+                self.rfile.readline()
+            return b"".join(chunks)
+        cl = int(self.headers.get("Content-Length", "0") or "0")
+        return self.rfile.read(cl) if cl > 0 else None
 
     def do_GET(self):
         if not self._auth():
             self.send_response(401)
+            self.send_header("Content-Length", "0")
             self.end_headers()
             return
         if self.path == "/api/vm-stats":
@@ -140,6 +163,7 @@ class VMProxy(http.server.BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(data)))
+            self.send_header("Connection", "close")
             self.end_headers()
             self.wfile.write(data)
             return
@@ -148,6 +172,7 @@ class VMProxy(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         if not self._auth():
             self.send_response(401)
+            self.send_header("Content-Length", "0")
             self.end_headers()
             return
         self._fwd("POST")
@@ -159,30 +184,52 @@ class VMProxy(http.server.BaseHTTPRequestHandler):
                 state["active"] += 1
                 state["last_activity"] = time.time()
         try:
-            body = self.rfile.read(int(self.headers.get("Content-Length", 0))) if method == "POST" else None
+            body = self._read_body() if method == "POST" else None
             req = urllib.request.Request(f"http://127.0.0.1:11434{self.path}", data=body, method=method)
             req.add_header("Content-Type", self.headers.get("Content-Type", "application/json"))
             with urllib.request.urlopen(req, timeout=360) as resp:
-                self.send_response(resp.status)
-                self.send_header("Content-Type", resp.headers.get("Content-Type", "application/x-ndjson"))
-                self.end_headers()
-                while True:
-                    ch = resp.readline()
-                    if not ch:
-                        break
-                    if is_chat:
+                ctype = resp.headers.get("Content-Type", "application/x-ndjson")
+                if is_chat:
+                    self.send_response(resp.status)
+                    self.send_header("Content-Type", ctype)
+                    self.send_header("Transfer-Encoding", "chunked")
+                    self.send_header("Cache-Control", "no-cache")
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    while True:
+                        ch = resp.readline()
+                        if not ch:
+                            break
                         with lock:
                             state["last_activity"] = time.time()
-                    self.wfile.write(ch)
+                        self.wfile.write(f"{len(ch):x}\r\n".encode() + ch + b"\r\n")
+                        self.wfile.flush()
+                    self.wfile.write(b"0\r\n\r\n")
+                    self.wfile.flush()
+                else:
+                    raw = resp.read()
+                    self.send_response(resp.status)
+                    self.send_header("Content-Type", ctype)
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    self.wfile.write(raw)
                     self.wfile.flush()
         except urllib.error.HTTPError as e:
+            raw = e.read()
             self.send_response(e.code)
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Connection", "close")
             self.end_headers()
-            self.wfile.write(e.read())
+            self.wfile.write(raw)
         except Exception as e:
+            raw = json.dumps({"error": str(e)}).encode()
             self.send_response(502)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Connection", "close")
             self.end_headers()
-            self.wfile.write(json.dumps({"error": str(e)}).encode())
+            self.wfile.write(raw)
         finally:
             if is_chat:
                 with lock:
@@ -219,7 +266,7 @@ def wait_tunnel():
                 return
         except Exception:
             pass
-        time.sleep(0.6)
+        time.sleep(0.5)
 
 
 tun_thread = threading.Thread(target=wait_tunnel, daemon=True)
@@ -233,20 +280,20 @@ for _ in range(40):
     except Exception:
         time.sleep(0.35)
 
-# Choose uncensored model tiers based on VRAM
+# Pure Qwen3 Transformer fast-first (zero qwen35 T4 stall, ~40 tok/s on T4, ~75 tok/s on L4!)
 if vt >= 36000:
     state["max_ctx"] = {"fast": 131072, "chat": 131072, "coder": 131072}
-    fast_cands = ["huihui_ai/qwen3.5-abliterated:9b", "huihui_ai/qwen3-abliterated:8b", "huihui_ai/qwen3-abliterated:4b"]
-    chat_cands = ["huihui_ai/Qwen3.8-abliterated:27b", "huihui_ai/qwen3.5-abliterated:27b", "huihui_ai/qwen3-abliterated:14b"]
-    coder_cands = ["huihui_ai/qwen3-coder-abliterated:30b", "huihui_ai/Qwen3.6-abliterated:35b-a3b"]
+    fast_cands = ["huihui_ai/qwen3-abliterated:8b", "huihui_ai/qwen3-abliterated:4b"]
+    chat_cands = ["huihui_ai/Qwen3.8-abliterated:27b", "huihui_ai/qwen3-abliterated:14b"]
+    coder_cands = ["huihui_ai/qwen3-coder-abliterated:30b", "huihui_ai/qwen3-abliterated:14b"]
 elif vt >= 20000:
     state["max_ctx"] = {"fast": 131072, "chat": 65536, "coder": 65536}
-    fast_cands = ["huihui_ai/qwen3.5-abliterated:9b", "huihui_ai/qwen3-abliterated:8b", "huihui_ai/qwen3-abliterated:4b"]
-    chat_cands = ["huihui_ai/Qwen3.8-abliterated:27b", "huihui_ai/qwen3.5-abliterated:27b", "huihui_ai/qwen3-abliterated:14b"]
-    coder_cands = ["huihui_ai/qwen3-coder-abliterated:30b", "huihui_ai/Qwen3.6-abliterated:35b-a3b"]
+    fast_cands = ["huihui_ai/qwen3-abliterated:8b", "huihui_ai/qwen3-abliterated:4b"]
+    chat_cands = ["huihui_ai/Qwen3.8-abliterated:27b", "huihui_ai/qwen3-abliterated:14b"]
+    coder_cands = ["huihui_ai/qwen3-coder-abliterated:30b", "huihui_ai/qwen3-abliterated:14b"]
 else:
-    state["max_ctx"] = {"fast": 65536, "chat": 32768, "coder": 32768}
-    fast_cands = ["huihui_ai/qwen3.5-abliterated:9b", "huihui_ai/qwen3-abliterated:8b", "huihui_ai/qwen3-abliterated:4b"]
+    state["max_ctx"] = {"fast": 49152, "chat": 32768, "coder": 32768}
+    fast_cands = ["huihui_ai/qwen3-abliterated:8b", "huihui_ai/qwen3-abliterated:4b"]
     chat_cands = ["huihui_ai/qwen3-abliterated:14b"]
     coder_cands = ["huihui_ai/qwen3-abliterated:14b"]
 
@@ -254,7 +301,7 @@ else:
 def pull_first(cands, label=None, prog=None):
     for m in cands:
         if label:
-            heartbeat("downloading", label, f"Téléchargement rapide de {m.split('/')[-1]} sur {gn.replace('Tesla ', '')}…", prog)
+            heartbeat("downloading", label, f"Téléchargement rapide de {m.split('/')[-1]} sur {short_gn}…", prog)
         t0 = time.time()
         r = subprocess.run(["ollama", "pull", m])
         if r.returncode == 0:
@@ -263,8 +310,8 @@ def pull_first(cands, label=None, prog=None):
     return ""
 
 
-# 4) FAST-FIRST: pull 9B uncensored (~12-18s on Colab 10Gbps!) so user gets READY in ~30s!
-fast_m = pull_first(fast_cands, "Chargement modèle rapide sans filtre…", 65)
+# 4) Pull fast 8B abliterated (~5.2 GB, pure Qwen3!) + quick 1-token prewarm so FIRST user message streams in < 0.5s!
+fast_m = pull_first(fast_cands, "Chargement modèle rapide sans filtre…", 64)
 if not fast_m:
     heartbeat("error", "Échec téléchargement modèle", "Impossible de télécharger le modèle sans filtre.", 0)
     sys.exit(1)
@@ -273,7 +320,20 @@ state["fast_model"] = fast_m
 state["chat_model"] = fast_m
 state["coder_model"] = fast_m
 
-heartbeat("connecting", "Finalisation du tunnel…", "Connexion HTTPS sécurisée…", 92)
+warm_ctx = PREFERRED_CTX if PREFERRED_CTX > 0 else state["max_ctx"]["fast"]
+heartbeat("prewarming", f"Chargement VRAM {short_gn}…", f"Préchauffage de {fast_m.split('/')[-1]} ({warm_ctx // 1024}K ctx)…", 84)
+try:
+    req = urllib.request.Request(
+        "http://127.0.0.1:11434/api/generate",
+        data=json.dumps({"model": fast_m, "prompt": "ok", "stream": False, "options": {"num_predict": 1, "num_ctx": warm_ctx}}).encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    urllib.request.urlopen(req, timeout=90).read()
+    log("Prewarm OK")
+except Exception as e:
+    log(f"Prewarm warn: {e}")
+
+heartbeat("connecting", "Ouverture du tunnel sécurisé…", "Finalisation de la liaison HTTPS…", 94)
 tun_thread.join(timeout=20)
 if not state["tunnel_url"]:
     heartbeat("error", "Échec tunnel Cloudflare", "cloudflared n'a pas renvoyé d'URL publique.", 0)
@@ -281,14 +341,22 @@ if not state["tunnel_url"]:
 
 _, vu, vt, _ = gpu_stats()
 state["vram_used_mb"], state["vram_total_mb"] = vu, vt
-short_gn = gn.replace("Tesla ", "")
 log(f"READY in {time.time() - t_boot:.1f}s! Tunnel={state['tunnel_url']} model={fast_m}")
-heartbeat("ready", f"Colab {short_gn} prêt", f"{short_gn} ({vu / 1024:.1f}/{vt / 1024:.1f} Go) · {fast_m.split('/')[-1]} actif (27B/30B en chargement…)", 100)
+heartbeat("ready", f"Colab {short_gn} prêt", f"{short_gn} ({vu / 1024:.1f}/{vt / 1024:.1f} Go) · {fast_m.split('/')[-1]} préchauffé (< 1 s)", 100)
 
 
-# 5) Quietly pull flagship heavyweight uncensored models in background without blocking!
+# 5) Quietly pull heavier flagship uncensored models ONLY when no active request is running
+def wait_idle_slot():
+    for _ in range(30):
+        with lock:
+            if state["active"] == 0:
+                return
+        time.sleep(2)
+
+
 def pull_heavy_bg():
-    time.sleep(10)
+    time.sleep(8)
+    wait_idle_slot()
     cm = pull_first(chat_cands)
     if cm:
         state["chat_model"] = cm
@@ -296,10 +364,11 @@ def pull_heavy_bg():
             state["coder_model"] = cm
         heartbeat("ready", f"Colab {short_gn} prêt", f"{short_gn} · {fast_m.split('/')[-1]} + {cm.split('/')[-1]} prêts", 100)
     if coder_cands and coder_cands[0] != cm:
+        wait_idle_slot()
         cd = pull_first(coder_cands)
         if cd:
             state["coder_model"] = cd
-            heartbeat("ready", f"Colab {short_gn} prêt", f"{short_gn} · 3 modèles sans filtre actifs (9B + 27B + 30B)", 100)
+            heartbeat("ready", f"Colab {short_gn} prêt", f"{short_gn} · 3 modèles sans filtre prêts (8B + 27B + 30B)", 100)
 
 
 threading.Thread(target=pull_heavy_bg, daemon=True).start()

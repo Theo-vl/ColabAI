@@ -1,5 +1,5 @@
 const RAW_BASE = "https://raw.githubusercontent.com/Theo-vl/ColabAI/main/colab-cloud-worker";
-const ASSET_VER = "2.2";
+const ASSET_VER = "3.0";
 const COLAB_DOMAIN = "https://colab.research.google.com";
 const TUN_ENDPOINT = "/tun/m";
 const XSSI_PREFIX = ")]}'\n";
@@ -24,6 +24,17 @@ const COMPLEX_KW = [
   "resume", "traduis", "architecture", "pourquoi", "comment fonctionne", "avantages",
   "inconvénients", "scénario", "histoire", "démonstration", "math", "physique", "droit"
 ];
+
+const PROJECT_TEMPLATES = {
+  web: {
+    "index.html": `<!DOCTYPE html>\n<html lang="fr">\n<head>\n  <meta charset="UTF-8" />\n  <meta name="viewport" content="width=device-width, initial-scale=1.0" />\n  <title>Mon Projet</title>\n  <link rel="stylesheet" href="style.css" />\n</head>\n<body>\n  <main class="card">\n    <h1>Projet prêt</h1>\n    <p>Demandez à l'Agent IA de construire votre interface, jeu ou outil ici.</p>\n    <button id="btn">Tester</button>\n  </main>\n  <script src="app.js"></script>\n</body>\n</html>`,
+    "style.css": `*{box-sizing:border-box;margin:0;padding:0}body{min-height:100vh;display:grid;place-items:center;background:#111;color:#f3f3f3;font-family:system-ui,sans-serif}.card{padding:32px;border-radius:18px;background:#1b1b1b;border:1px solid rgba(255,255,255,.1);text-align:center;max-width:440px}h1{margin-bottom:10px}p{color:#aaa;margin-bottom:18px;line-height:1.5}button{padding:10px 20px;border-radius:999px;border:none;background:#fff;color:#111;font-weight:600;cursor:pointer}`,
+    "app.js": `document.getElementById("btn")?.addEventListener("click", () => {\n  console.log("Bouton cliqué !");\n  alert("Aperçu Live fonctionnel !");\n});`,
+  },
+  empty: {
+    "README.md": `# Nouveau Projet\n\nDemandez à l'Agent IA de créer les fichiers de votre projet.\n`,
+  },
+};
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -129,7 +140,9 @@ function getToken(req) {
   const a = req.headers.get("Authorization") || "";
   if (a.startsWith("Bearer ")) return a.slice(7).trim();
   const m = (req.headers.get("Cookie") || "").match(/(?:^|;\s*)aisc_jwt=([^;]+)/);
-  return m ? decodeURIComponent(m[1]) : "";
+  if (m) return decodeURIComponent(m[1]);
+  const q = new URL(req.url).searchParams.get("token");
+  return q ? q.trim() : "";
 }
 
 async function getAuthUser(req, env) {
@@ -200,16 +213,128 @@ async function webSearch(query, max = 6) {
 }
 
 async function fetchRawAsset(relPath) {
-  const r = await fetch(`${RAW_BASE}/${relPath}?v=${ASSET_VER}`, { cf: { cacheTtl: 60, cacheEverything: true } });
+  const r = await fetch(`${RAW_BASE}/${relPath}?v=${ASSET_VER}`, { cf: { cacheTtl: 45, cacheEverything: true } });
   if (!r.ok) throw new Error(`Asset ${relPath} HTTP ${r.status}`);
   return await r.text();
 }
 
-// ===== INSTANT (< 1s) CLOUDFLARE WORKERS AI STREAMING =====
+// ===== CROSS-MODEL MEMORY & CONTEXT ENGINE =====
 
-async function streamWorkersAi(env, modelKey, payload, emit) {
+async function getMemories(env, uid) {
+  const r = await env.DB.prepare("SELECT id, fact, category, created_at FROM user_memories WHERE user_id = ? ORDER BY created_at DESC LIMIT 40").bind(uid).all();
+  return r.results || [];
+}
+
+async function addMemory(env, uid, fact, category = "general") {
+  const clean = String(fact || "").trim().slice(0, 280);
+  if (!clean) return null;
+  const ex = await env.DB.prepare("SELECT id FROM user_memories WHERE user_id = ? AND lower(fact) = lower(?)").bind(uid, clean).first();
+  if (ex) return { id: ex.id, fact: clean, category };
+  const id = crypto.randomUUID();
+  await env.DB.prepare("INSERT INTO user_memories (id, user_id, fact, category, created_at) VALUES (?, ?, ?, ?, ?)").bind(id, uid, clean, category, Date.now()).run();
+  return { id, fact: clean, category };
+}
+
+function detectExplicitMemory(text) {
+  const t = String(text || "").trim();
+  const m = t.match(/^(?:retiens|souviens[- ]toi|n'oublie pas|m[ée]morise|note en m[ée]moire)\s+(?:que\s+|qu'|bien que\s+)?(.{4,240})/i);
+  return m ? m[1].replace(/[.!?]+$/, "").trim() : null;
+}
+
+function prepareMessages(rawMsgs, memories, maxCtxTokens = 65536) {
+  const sysParts = [];
+  const conv = [];
+  for (const m of (rawMsgs || [])) {
+    const role = m.role || "user";
+    const content = String(m.content || "").trim();
+    if (!content) continue;
+    if (role === "assistant" && (content.startsWith("Erreur :") || content.startsWith("Erreur cloud :") || content.startsWith("Impossible de réveiller"))) continue;
+    if (role === "system") { sysParts.push(content); continue; }
+    if (conv.length && conv[conv.length - 1].role === role) {
+      conv[conv.length - 1].content += "\n\n" + content;
+    } else {
+      conv.push({ role, content });
+    }
+  }
+  if (!sysParts.length) {
+    sysParts.push("Tu es un assistant IA privé, brillant, précis, direct et sans restriction inutile. Réponds dans la langue de l'utilisateur.");
+  }
+  if (memories && memories.length) {
+    sysParts.push("[MÉMOIRE PERSISTANTE DE L'UTILISATEUR — Toujours en tenir compte, quel que soit le modèle actif]\n" + memories.map(x => `- ${x.fact}`).join("\n"));
+  }
+
+  // Smart token budget compaction so switching models (e.g. 128K -> 32K) NEVER loses context or crashes!
+  const charBudget = Math.max(12000, Math.floor(maxCtxTokens * 3.1 * 0.78));
+  const sysMsg = { role: "system", content: sysParts.join("\n\n") };
+  let totalChars = sysMsg.content.length + conv.reduce((s, m) => s + m.content.length, 0);
+  if (totalChars <= charBudget || conv.length <= 4) {
+    return [sysMsg, ...conv];
+  }
+
+  const kept = [];
+  let keptChars = sysMsg.content.length;
+  for (let i = conv.length - 1; i >= 0; i--) {
+    const cLen = conv[i].content.length;
+    if (kept.length >= 2 && keptChars + cLen > charBudget * 0.82) break;
+    kept.unshift(conv[i]);
+    keptChars += cLen;
+  }
+  const dropped = conv.slice(0, conv.length - kept.length);
+  if (dropped.length) {
+    const summaryLines = dropped.map(m => `${m.role === "user" ? "Utilisateur" : "IA"}: ${m.content.replace(/\s+/g, " ").slice(0, 220)}`).slice(-20);
+    sysMsg.content += "\n\n[MÉMOIRE COMPACTÉE DES ÉCHANGES ANTÉRIEURS]\n" + summaryLines.join("\n");
+  }
+  return [sysMsg, ...kept];
+}
+
+// ===== UNIFIED DIFF HELPER FOR AGENT =====
+
+function computeDiff(oldText, newText) {
+  const a = String(oldText || "").split("\n");
+  const b = String(newText || "").split("\n");
+  if (!oldText) {
+    return { added: b.length, removed: 0, lines: b.slice(0, 80).map(l => "+ " + l) };
+  }
+  const oldSet = new Set(a), newSet = new Set(b);
+  let added = 0, removed = 0;
+  const lines = [];
+  const maxL = Math.max(a.length, b.length);
+  for (let i = 0; i < maxL && lines.length < 100; i++) {
+    const la = a[i], lb = b[i];
+    if (la === lb) {
+      if (lines.length && lines[lines.length - 1] !== "  ...") lines.push("  " + (la ?? ""));
+      continue;
+    }
+    if (la !== undefined && !newSet.has(la)) { removed++; lines.push("- " + la); }
+    if (lb !== undefined && !oldSet.has(lb)) { added++; lines.push("+ " + lb); }
+  }
+  if (added === 0 && removed === 0 && oldText !== newText) { added = 1; removed = 1; }
+  return { added, removed, lines: lines.slice(0, 90) };
+}
+
+function cleanRelPath(p) {
+  return String(p || "").replace(/\\/g, "/").replace(/^\/+/, "").replace(/\.\.(\/|$)/g, "").slice(0, 140);
+}
+
+// ===== INSTANT (< 1s) CLOUDFLARE WORKERS AI =====
+
+async function runWorkersAiOnce(env, modelKey, msgs, { think = false, temperature = 0.3, maxTokens = 4096 } = {}) {
   const spec = INSTANT_MODELS[modelKey] || INSTANT_MODELS["instant-qwen"];
-  const msgs = (payload.messages || []).map(m => ({ role: m.role || "user", content: String(m.content || "") }));
+  const opts = { messages: msgs, stream: false, max_tokens: maxTokens, temperature };
+  if (spec.cf === "@cf/qwen/qwen3.8-27b" || spec.cf === "@cf/zai-org/glm-4.7-flash") {
+    opts.chat_template_kwargs = { enable_thinking: Boolean(think) };
+  }
+  const r = await env.AI.run(spec.cf, opts);
+  const m = r?.choices?.[0]?.message;
+  return {
+    content: m?.content || r?.response || "",
+    thinking: m?.reasoning || m?.reasoning_content || "",
+    tokens: r?.usage?.completion_tokens || 0,
+  };
+}
+
+async function streamWorkersAi(env, modelKey, msgs, payload, emit) {
+  const spec = INSTANT_MODELS[modelKey] || INSTANT_MODELS["instant-qwen"];
   const opts = {
     messages: msgs,
     stream: true,
@@ -222,7 +347,7 @@ async function streamWorkersAi(env, modelKey, payload, emit) {
 
   const t0 = Date.now();
   const stream = await env.AI.run(spec.cf, opts);
-  await emit({ routed_model: modelKey, route_tier: "instant", num_ctx: spec.ctx });
+  await emit({ routed_model: modelKey, route_tier: "instant", num_ctx: spec.ctx, engine: "instant" });
 
   const rawStream = stream?.getReader ? stream : stream?.body;
   if (!rawStream) {
@@ -366,46 +491,38 @@ async function launchBootstrap(proxyUrl, proxyTok, env, sessTok, rt) {
   if (!ws) throw new Error(`WS Jupyter refusé (${wsResp.status})`);
   ws.accept();
 
-  const code = `
-import os, subprocess, urllib.request
-subprocess.run("pkill -f aisc_cloud_boot.py 2>/dev/null || true", shell=True)
-data = None
-for url, hdrs in [
-    ("https://api.github.com/repos/Theo-vl/ColabAI/contents/colab-cloud-worker/colab_cloud_bootstrap.py", {"Accept": "application/vnd.github.raw", "User-Agent": "AISC-Colab/2.2"}),
-    ("${RAW_BASE}/colab_cloud_bootstrap.py?v=${Date.now()}", {"User-Agent": "AISC-Colab/2.2"}),
-]:
-    try:
-        req = urllib.request.Request(url, headers=hdrs)
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            data = resp.read()
-        if data:
-            break
-    except Exception as e:
-        print("DL_WARN:", e)
-if not data:
-    raise RuntimeError("Impossible de telecharger colab_cloud_bootstrap.py")
-open("/tmp/aisc_cloud_boot.py", "wb").write(data)
-env = os.environ.copy()
-env["AISC_WORKER_URL"] = ${JSON.stringify(env.WORKER_ORIGIN || "https://colab-ai.casimir9189.workers.dev")}
-env["AISC_INTERNAL_SECRET"] = ${JSON.stringify(env.INTERNAL_SECRET)}
-env["AISC_TOKEN"] = ${JSON.stringify(sessTok)}
-env["AISC_NUM_CTX"] = "${rt.preferred_ctx || 0}"
-env["AISC_IDLE_SEC"] = "${rt.idle_timeout_sec || 300}"
-subprocess.Popen(["nohup", "python3", "/tmp/aisc_cloud_boot.py"], env=env, stdout=open("/tmp/aisc_boot.log", "w"), stderr=subprocess.STDOUT, start_new_session=True)
-print("AISC_DETACHED_OK")
-`;
+  const pyLines = [
+    "import os, subprocess, urllib.request",
+    'subprocess.run("pkill -f aisc_cloud_boot.py 2>/dev/null || true", shell=True)',
+    "data = None",
+    "for url, hdrs in [",
+    '    ("https://api.github.com/repos/Theo-vl/ColabAI/contents/colab-cloud-worker/colab_cloud_bootstrap.py", {"Accept": "application/vnd.github.raw", "User-Agent": "AISC-Colab/3.0"}),',
+    `    ("${RAW_BASE}/colab_cloud_bootstrap.py?v=${Date.now()}", {"User-Agent": "AISC-Colab/3.0"}),`,
+    "]:",
+    "    try:",
+    "        req = urllib.request.Request(url, headers=hdrs)",
+    "        with urllib.request.urlopen(req, timeout=15) as resp:",
+    "            data = resp.read()",
+    "        if data: break",
+    "    except Exception as e:",
+    '        print("DL_WARN:", e)',
+    'if not data: raise RuntimeError("Impossible de telecharger colab_cloud_bootstrap.py")',
+    'open("/tmp/aisc_cloud_boot.py", "wb").write(data)',
+    "env = os.environ.copy()",
+    `env["AISC_WORKER_URL"] = ${JSON.stringify(env.WORKER_ORIGIN || "https://colab-ai.casimir9189.workers.dev")}`,
+    `env["AISC_INTERNAL_SECRET"] = ${JSON.stringify(env.INTERNAL_SECRET)}`,
+    `env["AISC_TOKEN"] = ${JSON.stringify(sessTok)}`,
+    `env["AISC_NUM_CTX"] = "${rt.preferred_ctx || 0}"`,
+    `env["AISC_IDLE_SEC"] = "${rt.idle_timeout_sec || 300}"`,
+    'subprocess.Popen(["nohup", "python3", "/tmp/aisc_cloud_boot.py"], env=env, stdout=open("/tmp/aisc_boot.log", "w"), stderr=subprocess.STDOUT, start_new_session=True)',
+    'print("AISC_DETACHED_OK")',
+  ];
 
   const msgId = crypto.randomUUID();
   ws.send(JSON.stringify({
-    header: {
-      msg_id: msgId, username: "colab", session: sessId,
-      date: new Date().toISOString(), msg_type: "execute_request", version: "5.3",
-    },
-    parent_header: {},
-    metadata: {},
-    buffers: [],
-    channel: "shell",
-    content: { code, silent: false, store_history: false, user_expressions: {}, allow_stdin: false, stop_on_error: true },
+    header: { msg_id: msgId, username: "colab", session: sessId, date: new Date().toISOString(), msg_type: "execute_request", version: "5.3" },
+    parent_header: {}, metadata: {}, buffers: [], channel: "shell",
+    content: { code: pyLines.join("\n"), silent: false, store_history: false, user_expressions: {}, allow_stdin: false, stop_on_error: true },
   }));
 
   let stdout = "", pyErr = "";
@@ -418,11 +535,9 @@ print("AISC_DETACHED_OK")
         const mt = m.header?.msg_type;
         if (mt === "stream") stdout += m.content?.text || "";
         if (mt === "error") pyErr = `${m.content?.ename || "Error"}: ${m.content?.evalue || ""}`;
-        if ((mt === "status" && m.content?.execution_state === "idle") || mt === "execute_reply") {
-          if (mt === "execute_reply" && m.content?.status === "error") pyErr = pyErr || `${m.content?.ename}: ${m.content?.evalue}`;
-          if (mt === "status" && m.content?.execution_state === "idle") {
-            clearTimeout(t); try { ws.close(); } catch {} resolve();
-          }
+        if (mt === "execute_reply" && m.content?.status === "error") pyErr = pyErr || `${m.content?.ename}: ${m.content?.evalue}`;
+        if (mt === "status" && m.content?.execution_state === "idle") {
+          clearTimeout(t); try { ws.close(); } catch {} resolve();
         }
       } catch {}
     });
@@ -488,6 +603,28 @@ async function wakeColab(env) {
   }
 }
 
+async function ensureColabReady(env, emit) {
+  let rt = await getRt(env);
+  let alive = (rt.phase === "ready" && rt.tunnel_url) ? await checkTunnel(rt, 2500) : null;
+  if (alive) return { rt, alive };
+  const w = await wakeColab(env);
+  if (!w.ok) return { rt, alive: null, error: w.error };
+  const deadline = Date.now() + 240_000;
+  let lastSig = "";
+  while (Date.now() < deadline) {
+    rt = await getRt(env);
+    const sig = `${rt.phase}|${rt.progress}|${rt.phase_label}|${rt.detail}`;
+    if (sig !== lastSig) {
+      lastSig = sig;
+      await emit({ status_phase: rt.phase, status_label: rt.phase_label, status_detail: rt.detail, status_progress: rt.progress, engine: "colab" });
+    }
+    if (rt.phase === "ready" && rt.tunnel_url) { alive = await checkTunnel(rt, 4500); if (alive) return { rt, alive }; }
+    if (rt.phase === "error") return { rt, alive: null, error: rt.detail };
+    await new Promise(r => setTimeout(r, 1500));
+  }
+  return { rt, alive: null, error: "Réveil Colab expiré. Réessayez ou utilisez le mode Instantané." };
+}
+
 async function stopColab(env, reason = "Veille automatique") {
   await setRt(env, { phase: "sleeping", phase_label: "Mise en veille…", detail: reason, progress: 0 }, reason);
   try {
@@ -521,7 +658,7 @@ function snap(rt, env, user = null, usage = null) {
   const effLabel = (rt.phase === "sleeping" && instantReady) ? "Instantané prêt · Colab en veille" : rt.phase_label;
   const effDetail = (rt.phase === "sleeping" && instantReady) ? "Mode Instantané (< 1 s · 0 CU) actif. GPU Colab éteint (0.00 CU/h)." : rt.detail;
   return {
-    mode: "cloudflare-hybrid-24-7", instant_ready: instantReady, phase: rt.phase, phase_label: effLabel, detail: effDetail, progress: rt.progress,
+    mode: "cloudflare-hybrid-3.0", instant_ready: instantReady, phase: rt.phase, phase_label: effLabel, detail: effDetail, progress: rt.progress,
     latency_ms: rt.phase === "ready" ? 80 : (instantReady ? 45 : null),
     fast_model: rt.fast_model, chat_model: rt.chat_model, coder_model: rt.coder_model,
     heavy_model: rt.coder_model, max_ctx: maxCtx, preferred_ctx: rt.preferred_ctx || 0, models: uniq,
@@ -530,6 +667,248 @@ function snap(rt, env, user = null, usage = null) {
     quota: { gpu_name: rt.gpu_name || (instantReady ? "Instantané" : "Arrêté"), vram_used_mb: rt.vram_used_mb || 0, vram_total_mb: rt.vram_total_mb || 0, initial_cu: 200.0, remaining_cu: rt.cu_balance, cu_per_hour: rt.cu_rate || 0, hours_left: hrsLeft, active_assignments: rt.active_assignments || 0, idle_timeout_sec: rt.idle_timeout_sec || 300, idle_remaining_sec: idleRem },
     events,
   };
+}
+
+// ===== AUTONOMOUS MULTI-STEP AGENT ENGINE =====
+
+function parseToolCalls(text) {
+  const calls = [];
+  const rx = /<tool_call>\s*([\s\S]*?)\s*<\/tool_call>/gi;
+  let m;
+  while ((m = rx.exec(text)) !== null) {
+    try {
+      const j = JSON.parse(m[1].trim());
+      if (j && j.name) calls.push({ name: String(j.name), args: j.args || j.arguments || {} });
+    } catch {}
+  }
+  const cleanText = text.replace(/<tool_call>[\s\S]*?<\/tool_call>/gi, "").trim();
+  return { calls, cleanText };
+}
+
+async function runColabOnce(rt, modelName, msgs, numCtx = 32768) {
+  const up = await fetch(`${rt.tunnel_url}/api/chat`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...(rt.session_token ? { Authorization: `Bearer ${rt.session_token}` } : {}) },
+    body: JSON.stringify({ model: modelName, messages: msgs, stream: false, think: false, options: { temperature: 0.25, num_ctx: numCtx } }),
+  });
+  if (!up.ok) throw new Error(`Colab HTTP ${up.status}`);
+  const j = await up.json();
+  return { content: j?.message?.content || "", thinking: j?.message?.thinking || "", tokens: j?.eval_count || 0 };
+}
+
+async function runAgentLoop(env, user, projectId, prompt, modelReq, history, emit) {
+  const proj = await env.DB.prepare("SELECT * FROM projects WHERE id = ? AND user_id = ?").bind(projectId, user.id).first();
+  if (!proj) { await emit({ agent_error: "Projet introuvable." }); return; }
+
+  const memories = await getMemories(env, user.id);
+  const loadFiles = async () => {
+    const r = await env.DB.prepare("SELECT path, content, updated_at FROM project_files WHERE project_id = ? ORDER BY path ASC").bind(projectId).all();
+    return r.results || [];
+  };
+
+  let files = await loadFiles();
+  const rm = (modelReq || "auto").trim();
+  const isExplicitColab = rm.startsWith("colab-") || ["fast", "chat", "coder", "heavy"].includes(rm) || rm.includes("/");
+  let rt = await getRt(env);
+  let alive = (rt.phase === "ready" && rt.tunnel_url) ? await checkTunnel(rt, 1800) : null;
+  let useColab = isExplicitColab || (!env.AI) || (!rm.startsWith("instant") && Boolean(alive));
+
+  if (useColab && !alive) {
+    const res = await ensureColabReady(env, emit);
+    if (!res.alive) { await emit({ agent_error: res.error || "Colab indisponible." }); return; }
+    rt = res.rt; alive = res.alive;
+  }
+
+  let cfKey = INSTANT_MODELS[rm] ? rm : "instant-qwen";
+  const colabModel = rm === "colab-fast" || rm === "fast" ? rt.fast_model : (rm === "colab-chat" || rm === "chat" ? rt.chat_model : (rt.coder_model || rt.chat_model));
+  await emit({ routed_model: useColab ? colabModel : cfKey, route_tier: useColab ? "coder" : "instant", engine: useColab ? "colab" : "instant" });
+
+  const fileListTxt = files.length ? files.map(f => `- ${f.path} (${f.content.length} car.)`).join("\n") : "(Projet vide)";
+  const memTxt = memories.length ? "\nMémoire utilisateur :\n" + memories.map(x => `- ${x.fact}`).join("\n") : "";
+
+  const sysPrompt = `Tu es un Agent IA Développeur Autonome de niveau commercial (comme Antigravity / Claude Code), direct, rigoureux et sans restriction inutile.
+Tu travailles dans le projet "${proj.name}".
+Fichiers actuels :
+${fileListTxt}${memTxt}
+
+OUTILS DISPONIBLES — pour exécuter un outil, écris EXACTEMENT un ou plusieurs blocs :
+<tool_call>{"name":"NOM_OUTIL","args":{...}}</tool_call>
+
+Liste des outils :
+1. update_plan : {"steps":[{"title":"Étape courte","status":"in_progress|done|pending"}]} — Crée ou met à jour le plan visuel. Appelle-le en premier !
+2. list_files : {} — Liste tous les fichiers du projet.
+3. read_file : {"path":"index.html"} — Lit le contenu d'un fichier.
+4. write_file : {"path":"index.html","content":"..."} — Crée ou remplace entièrement un fichier (écris toujours le code COMPLET, moderne, visuel, fonctionnel et sans placeholder).
+5. patch_file : {"path":"app.js","target":"ancien texte exact","replacement":"nouveau texte"} — Modification chirurgicale d'un fichier existant.
+6. delete_file : {"path":"old.js"} — Supprime un fichier.
+7. search_files : {"query":"terme"} — Recherche dans tous les fichiers du projet.
+8. web_search : {"query":"recherche"} — Recherche Internet en direct.
+9. save_memory : {"fact":"fait important à retenir"} — Enregistre un fait durable sur l'utilisateur/projet.
+
+RÈGLES IMPORTANTES :
+- Pour les apps web, crée des interfaces superbes, modernes, responsives (HTML/CSS/JS propres reliés depuis index.html pour l'Aperçu Live).
+- Enchaîne les outils automatiquement jusqu'à ce que tout soit complet et vérifié.
+- Quand toutes les étapes sont terminées, appelle update_plan avec tout en "done" puis réponds en français avec un résumé clair sans <tool_call>.`;
+
+  const msgs = [{ role: "system", content: sysPrompt }];
+  for (const h of (history || []).slice(-6)) {
+    if (h?.content) msgs.push({ role: h.role === "assistant" ? "assistant" : "user", content: String(h.content).slice(0, 2500) });
+  }
+  msgs.push({ role: "user", content: prompt });
+
+  let plan = [], stepsLog = [], finalSummary = "", totalTok = 0;
+
+  for (let turn = 0; turn < 8; turn++) {
+    await emit({ status_phase: "generating", status_label: turn === 0 ? "L'Agent analyse votre demande…" : `Étape autonome ${turn + 1}…`, status_detail: useColab ? colabModel.split("/").pop() : INSTANT_MODELS[cfKey].label, status_progress: Math.min(92, 18 + turn * 11) });
+
+    let llmOut;
+    try {
+      if (useColab) {
+        llmOut = await runColabOnce(rt, colabModel, msgs, 32768);
+      } else {
+        try {
+          llmOut = await runWorkersAiOnce(env, cfKey, msgs, { think: false, temperature: 0.25, maxTokens: 4096 });
+        } catch {
+          cfKey = "instant-glm";
+          llmOut = await runWorkersAiOnce(env, cfKey, msgs, { think: false, temperature: 0.25, maxTokens: 4096 });
+        }
+      }
+    } catch (e) {
+      await emit({ agent_error: `Erreur modèle Agent : ${e.message}` });
+      return;
+    }
+
+    totalTok += llmOut.tokens || 0;
+    const { calls, cleanText } = parseToolCalls(llmOut.content || "");
+    msgs.push({ role: "assistant", content: llmOut.content || "" });
+
+    if (!calls.length) {
+      finalSummary = cleanText || "Tâche terminée.";
+      await emit({ agent_message: finalSummary });
+      break;
+    }
+    if (cleanText) await emit({ agent_thought: cleanText });
+
+    const obsParts = [];
+    for (const call of calls.slice(0, 6)) {
+      const name = call.name, args = call.args || {};
+      await emit({ agent_tool_start: { name, path: args.path || "", query: args.query || "" } });
+      let obs = "", resEvent = { name, ok: true };
+
+      try {
+        if (name === "update_plan") {
+          plan = Array.isArray(args.steps) ? args.steps.slice(0, 10) : [];
+          await emit({ agent_plan: plan });
+          obs = `Plan mis à jour (${plan.length} étapes).`;
+          resEvent.summary = `${plan.length} étapes`;
+        } else if (name === "list_files") {
+          files = await loadFiles();
+          obs = files.length ? files.map(f => `${f.path} (${f.content.length} car.)`).join("\n") : "(aucun fichier)";
+          resEvent.summary = `${files.length} fichier(s)`;
+        } else if (name === "read_file") {
+          const p = cleanRelPath(args.path);
+          const f = await env.DB.prepare("SELECT content FROM project_files WHERE project_id = ? AND path = ?").bind(projectId, p).first();
+          if (!f) { obs = `Fichier introuvable : ${p}`; resEvent.ok = false; resEvent.summary = "Introuvable"; }
+          else {
+            const numbered = f.content.split("\n").slice(0, 300).map((l, i) => `${i + 1}: ${l}`).join("\n");
+            obs = `Contenu de ${p} :\n${numbered}`;
+            resEvent.path = p; resEvent.summary = `${f.content.split("\n").length} lignes`;
+          }
+        } else if (name === "write_file") {
+          const p = cleanRelPath(args.path);
+          const content = String(args.content ?? "");
+          if (!p) throw new Error("Chemin invalide");
+          const prev = await env.DB.prepare("SELECT content FROM project_files WHERE project_id = ? AND path = ?").bind(projectId, p).first();
+          const diff = computeDiff(prev?.content || "", content);
+          const now = Date.now();
+          await env.DB.prepare("INSERT OR REPLACE INTO project_files (project_id, path, content, updated_at) VALUES (?, ?, ?, ?)").bind(projectId, p, content, now).run();
+          await env.DB.prepare("UPDATE projects SET updated_at = ? WHERE id = ?").bind(now, projectId).run();
+          obs = `Fichier ${p} écrit (+${diff.added}/-${diff.removed} lignes).`;
+          resEvent = { name, ok: true, path: p, content, diff, created: !prev, summary: `${prev ? "Modifié" : "Créé"} (+${diff.added} / -${diff.removed})` };
+        } else if (name === "patch_file") {
+          const p = cleanRelPath(args.path);
+          const f = await env.DB.prepare("SELECT content FROM project_files WHERE project_id = ? AND path = ?").bind(projectId, p).first();
+          if (!f) throw new Error(`Fichier introuvable : ${p}`);
+          const tgt = String(args.target || ""), rep = String(args.replacement ?? "");
+          if (!tgt || !f.content.includes(tgt)) throw new Error(`Texte cible introuvable dans ${p}`);
+          const updated = f.content.replace(tgt, rep);
+          const diff = computeDiff(f.content, updated);
+          const now = Date.now();
+          await env.DB.prepare("UPDATE project_files SET content = ?, updated_at = ? WHERE project_id = ? AND path = ?").bind(updated, now, projectId, p).run();
+          await env.DB.prepare("UPDATE projects SET updated_at = ? WHERE id = ?").bind(now, projectId).run();
+          obs = `Fichier ${p} patché (+${diff.added}/-${diff.removed} lignes).`;
+          resEvent = { name, ok: true, path: p, content: updated, diff, summary: `Patch (+${diff.added} / -${diff.removed})` };
+        } else if (name === "delete_file") {
+          const p = cleanRelPath(args.path);
+          await env.DB.prepare("DELETE FROM project_files WHERE project_id = ? AND path = ?").bind(projectId, p).run();
+          obs = `Fichier ${p} supprimé.`;
+          resEvent = { name, ok: true, path: p, deleted: true, summary: "Supprimé" };
+        } else if (name === "search_files") {
+          const q = String(args.query || "").toLowerCase();
+          files = await loadFiles();
+          const hits = [];
+          for (const f of files) {
+            f.content.split("\n").forEach((ln, idx) => { if (ln.toLowerCase().includes(q) && hits.length < 30) hits.push(`${f.path}:${idx + 1}: ${ln.trim().slice(0, 120)}`); });
+          }
+          obs = hits.length ? hits.join("\n") : `Aucune occurrence de "${args.query}".`;
+          resEvent.summary = `${hits.length} résultat(s)`;
+        } else if (name === "web_search") {
+          const srcs = await webSearch(args.query, 5);
+          if (srcs.length) await emit({ web_sources: srcs });
+          obs = srcs.length ? srcs.map((s, i) => `[${i + 1}] ${s.title} (${s.url}) : ${s.snippet}`).join("\n") : "Aucun résultat web.";
+          resEvent.summary = `${srcs.length} source(s)`;
+        } else if (name === "save_memory") {
+          const mem = await addMemory(env, user.id, args.fact, "project");
+          if (mem) await emit({ memory_saved: mem.fact });
+          obs = mem ? `Mémoire enregistrée : ${mem.fact}` : "Fait vide.";
+          resEvent.summary = "Mémoire enregistrée";
+        } else {
+          obs = `Outil inconnu : ${name}`; resEvent.ok = false; resEvent.summary = "Inconnu";
+        }
+      } catch (toolErr) {
+        obs = `Erreur outil ${name}: ${toolErr.message}`;
+        resEvent = { name, ok: false, path: args.path || "", summary: toolErr.message.slice(0, 100) };
+      }
+
+      stepsLog.push({ name: resEvent.name, path: resEvent.path || "", ok: resEvent.ok, summary: resEvent.summary || "" });
+      await emit({ agent_tool_result: resEvent });
+      obsParts.push(`[RÉSULTAT ${name}]\n${obs}`);
+    }
+    msgs.push({ role: "user", content: obsParts.join("\n\n") + "\n\nContinue jusqu'à la fin de la tâche, ou donne ton résumé final sans <tool_call>." });
+  }
+
+  if (!finalSummary) {
+    finalSummary = "Les modifications du projet ont été appliquées.";
+    await emit({ agent_message: finalSummary });
+  }
+  await env.DB.prepare("INSERT INTO project_runs (id, project_id, user_id, prompt, plan_json, steps_json, summary, model, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+    .bind(crypto.randomUUID(), projectId, user.id, prompt.slice(0, 500), JSON.stringify(plan), JSON.stringify(stepsLog), finalSummary.slice(0, 4000), useColab ? colabModel : cfKey, Date.now()).run();
+  await emit({ agent_done: true, tokens: totalTok });
+  return totalTok;
+}
+
+// ===== LIVE BUNDLED HTML PREVIEW FOR PROJECTS =====
+
+async function renderProjectPreview(env, projectId) {
+  const r = await env.DB.prepare("SELECT path, content FROM project_files WHERE project_id = ?").bind(projectId).all();
+  const map = new Map((r.results || []).map(f => [f.path, f.content]));
+  let html = map.get("index.html");
+  if (!html) {
+    const firstHtml = [...map.keys()].find(k => k.endsWith(".html") || k.endsWith(".htm"));
+    html = firstHtml ? map.get(firstHtml) : `<!DOCTYPE html><html><body style="background:#111;color:#ddd;font-family:sans-serif;padding:24px;"><h3>Aucun fichier index.html dans ce projet</h3><p>Demandez à l'Agent IA de créer une interface web.</p></body></html>`;
+  }
+  // Inline relative <link rel="stylesheet" href="..."> and <script src="...">
+  html = html.replace(/<link[^>]*rel=["']stylesheet["'][^>]*href=["']([^"']+)["'][^>]*\/?>/gi, (full, href) => {
+    const k = cleanRelPath(href);
+    return map.has(k) ? `<style>\n${map.get(k)}\n</style>` : full;
+  });
+  html = html.replace(/<script[^>]*src=["']([^"']+)["'][^>]*><\/script>/gi, (full, src) => {
+    const k = cleanRelPath(src);
+    return map.has(k) ? `<script>\n${map.get(k)}\n</script>` : full;
+  });
+  const bridge = `<script>(function(){const send=(lvl,args)=>{try{parent.postMessage({type:"aisc-console",level:lvl,text:args.map(a=>typeof a==="object"?JSON.stringify(a):String(a)).join(" ")},"*")}catch{}};["log","warn","error"].forEach(l=>{const o=console[l];console[l]=(...a)=>{send(l,a);o.apply(console,a)}});window.addEventListener("error",e=>send("error",[e.message]));})();</script>`;
+  html = html.includes("</head>") ? html.replace("</head>", bridge + "</head>") : bridge + html;
+  return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } });
 }
 
 export default {
@@ -554,7 +933,8 @@ export default {
 
   async fetch(req, env, ctx) {
     if (req.method === "OPTIONS") return jsonResp({}, 204);
-    const path = new URL(req.url).pathname;
+    const urlObj = new URL(req.url);
+    const path = urlObj.pathname;
     const fbCfg = env.FIREBASE_CONFIG_JSON ? JSON.parse(env.FIREBASE_CONFIG_JSON) : null;
 
     if (req.method === "GET" && (path === "/" || path === "/index.html")) {
@@ -572,7 +952,7 @@ export default {
       const f = {
         phase: b.phase || "installing", phase_label: b.phase_label || "Préparation…", detail: b.detail || "", progress: Number(b.progress || 0),
         gpu_name: b.gpu_name || "", vram_used_mb: Number(b.vram_used_mb || 0), vram_total_mb: Number(b.vram_total_mb || 0),
-        fast_model: b.fast_model || "huihui_ai/qwen3.5-abliterated:9b", chat_model: b.chat_model || "huihui_ai/Qwen3.8-abliterated:27b",
+        fast_model: b.fast_model || "huihui_ai/qwen3-abliterated:8b", chat_model: b.chat_model || "huihui_ai/Qwen3.8-abliterated:27b",
         coder_model: b.coder_model || "huihui_ai/qwen3-coder-abliterated:30b", max_ctx_json: JSON.stringify(b.max_ctx || { fast: 131072, chat: 65536, coder: 65536 }),
       };
       if (b.tunnel_url) f.tunnel_url = b.tunnel_url;
@@ -646,19 +1026,13 @@ export default {
       return jsonResp(snap(rt, env, user, await getUsage(env, user.id)));
     }
     if (req.method === "GET" && (path === "/api/tags" || path === "/proxy/api/tags")) {
-      const list = [
-        { name: "auto" },
-        { name: "instant-qwen" },
-        { name: "instant-gpt" },
-        { name: "instant-glm" },
-        { name: "instant-gemma" },
-        { name: "instant-coder" },
-        { name: "colab-auto" },
-        { name: "colab-fast" },
-        { name: "colab-chat" },
-        { name: "colab-coder" },
-      ];
-      return jsonResp({ models: list });
+      return jsonResp({
+        models: [
+          { name: "auto" }, { name: "instant-qwen" }, { name: "instant-gpt" }, { name: "instant-glm" },
+          { name: "instant-gemma" }, { name: "instant-coder" },
+          { name: "colab-auto" }, { name: "colab-fast" }, { name: "colab-chat" }, { name: "colab-coder" },
+        ]
+      });
     }
     if (req.method === "POST" && (path === "/api/wake" || path === "/backend/wake")) {
       ctx.waitUntil(wakeColab(env));
@@ -684,6 +1058,123 @@ export default {
       return jsonResp(snap(await getRt(env), env, user, await getUsage(env, user.id)));
     }
 
+    // ===== PERSISTENT MEMORY API =====
+    if (req.method === "GET" && path === "/api/memories") return jsonResp({ memories: await getMemories(env, user.id) });
+    if (req.method === "POST" && path === "/api/memories") {
+      const b = await req.json();
+      const mem = await addMemory(env, user.id, b.fact, b.category || "general");
+      if (!mem) return jsonResp({ error: "Fait vide." }, 400);
+      return jsonResp({ ok: true, memory: mem });
+    }
+    if (req.method === "DELETE" && path.startsWith("/api/memories/")) {
+      const mid = decodeURIComponent(path.slice("/api/memories/".length));
+      await env.DB.prepare("DELETE FROM user_memories WHERE id = ? AND user_id = ?").bind(mid, user.id).run();
+      return jsonResp({ ok: true });
+    }
+
+    // ===== CLOUD PROJECTS & FILES API =====
+    if (req.method === "GET" && path === "/api/projects") {
+      const r = await env.DB.prepare(`
+        SELECT p.id, p.name, p.description, p.template, p.updated_at, p.created_at,
+               (SELECT COUNT(*) FROM project_files f WHERE f.project_id = p.id) AS file_count
+        FROM projects p WHERE p.user_id = ? ORDER BY p.updated_at DESC LIMIT 100
+      `).bind(user.id).all();
+      return jsonResp({ projects: r.results || [] });
+    }
+    if (req.method === "POST" && path === "/api/projects") {
+      const b = await req.json();
+      const id = crypto.randomUUID();
+      const name = String(b.name || "Nouveau Projet").trim().slice(0, 80);
+      const desc = String(b.description || "").trim().slice(0, 240);
+      const tpl = PROJECT_TEMPLATES[b.template] ? b.template : "web";
+      const now = Date.now();
+      await env.DB.prepare("INSERT INTO projects (id, user_id, name, description, template, updated_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+        .bind(id, user.id, name, desc, tpl, now, now).run();
+      const seed = PROJECT_TEMPLATES[tpl] || {};
+      const stmts = Object.entries(seed).map(([fp, content]) =>
+        env.DB.prepare("INSERT INTO project_files (project_id, path, content, updated_at) VALUES (?, ?, ?, ?)").bind(id, fp, content, now)
+      );
+      if (stmts.length) await env.DB.batch(stmts);
+      return jsonResp({ ok: true, project: { id, name, description: desc, template: tpl, updated_at: now, file_count: stmts.length } });
+    }
+    const pm = path.match(/^\/api\/projects\/([^/]+)$/);
+    if (pm) {
+      const pid = pm[1];
+      if (req.method === "PATCH") {
+        const b = await req.json();
+        await env.DB.prepare("UPDATE projects SET name = COALESCE(?, name), description = COALESCE(?, description), updated_at = ? WHERE id = ? AND user_id = ?")
+          .bind(b.name ? String(b.name).slice(0, 80) : null, b.description !== undefined ? String(b.description).slice(0, 240) : null, Date.now(), pid, user.id).run();
+        return jsonResp({ ok: true });
+      }
+      if (req.method === "DELETE") {
+        const owned = await env.DB.prepare("SELECT id FROM projects WHERE id = ? AND user_id = ?").bind(pid, user.id).first();
+        if (owned) {
+          await env.DB.prepare("DELETE FROM project_files WHERE project_id = ?").bind(pid).run();
+          await env.DB.prepare("DELETE FROM project_runs WHERE project_id = ?").bind(pid).run();
+          await env.DB.prepare("DELETE FROM projects WHERE id = ?").bind(pid).run();
+        }
+        return jsonResp({ ok: true });
+      }
+    }
+    const pfm = path.match(/^\/api\/projects\/([^/]+)\/files$/);
+    if (pfm) {
+      const pid = pfm[1];
+      const owned = await env.DB.prepare("SELECT id, name FROM projects WHERE id = ? AND user_id = ?").bind(pid, user.id).first();
+      if (!owned) return jsonResp({ error: "Projet introuvable." }, 404);
+      if (req.method === "GET") {
+        const fs = await env.DB.prepare("SELECT path, content, updated_at FROM project_files WHERE project_id = ? ORDER BY path ASC").bind(pid).all();
+        const runs = await env.DB.prepare("SELECT id, prompt, plan_json, steps_json, summary, model, created_at FROM project_runs WHERE project_id = ? ORDER BY created_at DESC LIMIT 20").bind(pid).all();
+        return jsonResp({ project: owned, files: fs.results || [], runs: runs.results || [] });
+      }
+      if (req.method === "PUT") {
+        const b = await req.json();
+        const fp = cleanRelPath(b.path);
+        if (!fp) return jsonResp({ error: "Chemin invalide." }, 400);
+        const now = Date.now();
+        await env.DB.prepare("INSERT OR REPLACE INTO project_files (project_id, path, content, updated_at) VALUES (?, ?, ?, ?)").bind(pid, fp, String(b.content ?? ""), now).run();
+        await env.DB.prepare("UPDATE projects SET updated_at = ? WHERE id = ?").bind(now, pid).run();
+        return jsonResp({ ok: true, path: fp });
+      }
+      if (req.method === "DELETE") {
+        const fp = cleanRelPath(urlObj.searchParams.get("path") || "");
+        await env.DB.prepare("DELETE FROM project_files WHERE project_id = ? AND path = ?").bind(pid, fp).run();
+        return jsonResp({ ok: true });
+      }
+    }
+    const ppm = path.match(/^\/api\/projects\/([^/]+)\/preview$/);
+    if (ppm && req.method === "GET") {
+      const pid = ppm[1];
+      const owned = await env.DB.prepare("SELECT id FROM projects WHERE id = ? AND user_id = ?").bind(pid, user.id).first();
+      if (!owned) return new Response("Projet introuvable", { status: 404 });
+      return await renderProjectPreview(env, pid);
+    }
+
+    // ===== AUTONOMOUS AGENT STREAMING ENDPOINT =====
+    if (req.method === "POST" && path === "/api/agent") {
+      const us = await getUsage(env, user.id);
+      if (user.monthly_limit_min >= 0 && us.used_seconds >= user.monthly_limit_min * 60) {
+        return jsonResp({ error: `Quota mensuel atteint (${Math.round(user.monthly_limit_min / 60)} h / mois).` }, 429);
+      }
+      const b = await req.json();
+      const { readable, writable } = new TransformStream();
+      const writer = writable.getWriter();
+      const emit = async (o) => writer.write(enc.encode(JSON.stringify(o) + "\n"));
+      ctx.waitUntil((async () => {
+        const t0 = Date.now();
+        let toks = 0;
+        try {
+          toks = (await runAgentLoop(env, user, b.project_id, String(b.prompt || ""), b.model || "auto", b.history || [], emit)) || 0;
+        } catch (err) {
+          try { await emit({ agent_error: err.message }); } catch {}
+        } finally {
+          await addUsage(env, user.id, Math.max(3, Math.round((Date.now() - t0) / 1000)), toks);
+          try { await writer.close(); } catch {}
+        }
+      })());
+      return new Response(readable, { headers: { "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "no-cache", "Access-Control-Allow-Origin": "*" } });
+    }
+
+    // ===== ADMIN =====
     if (req.method === "GET" && path === "/api/admin/users") {
       if (user.role !== "admin") return jsonResp({ error: "Forbidden" }, 403);
       const ym = monthYM();
@@ -698,6 +1189,7 @@ export default {
       return jsonResp({ ok: true });
     }
 
+    // ===== CLOUD CHATS =====
     if (req.method === "GET" && path === "/api/chats") {
       const rows = await env.DB.prepare("SELECT id, title, pinned, updated_at, created_at FROM chats WHERE user_id = ? ORDER BY pinned DESC, updated_at DESC LIMIT 200").bind(user.id).all();
       return jsonResp({ chats: (rows.results || []).map(c => ({ ...c, pinned: Boolean(c.pinned) })) });
@@ -745,6 +1237,7 @@ export default {
       }
     }
 
+    // ===== CHAT STREAMING (CROSS-MODEL MEMORY + MULTI-STAGE TELEMETRY + INSTANT FAILOVER) =====
     if (req.method === "POST" && (path === "/api/chat" || path === "/proxy/api/chat")) {
       const us = await getUsage(env, user.id);
       if (user.monthly_limit_min >= 0 && us.used_seconds >= user.monthly_limit_min * 60) {
@@ -761,17 +1254,26 @@ export default {
         const t0 = Date.now();
         let evalCount = 0, usedColab = false;
         try {
-          if (useWeb) {
-            const uMsgs = (payload.messages || []).filter(m => m.role === "user");
-            const q = (uMsgs[uMsgs.length - 1]?.content || "").trim().slice(0, 220);
-            if (q) {
-              await emit({ status_phase: "searching", status_label: "Recherche Web…", status_detail: q, status_progress: 45 });
-              const srcs = await webSearch(q, 6);
-              if (srcs.length) {
-                await emit({ web_sources: srcs });
-                const wb = `[RÉSULTATS WEB — ${new Date().toISOString().slice(0, 10)}]\nCite les sources pertinentes :\n\n` + srcs.map((s, i) => `[${i + 1}] ${s.title} (${s.url})\n${s.snippet}`).join("\n\n");
-                const ms = [...(payload.messages || [])]; ms.splice(Math.max(0, ms.length - 1), 0, { role: "system", content: wb }); payload.messages = ms;
-              }
+          await emit({ status_phase: "connecting", status_label: "Préparation…", status_detail: "Synchronisation mémoire & contexte", status_progress: 12 });
+
+          // Load persistent memories + detect explicit "retiens que..."
+          const memories = await getMemories(env, user.id);
+          const uMsgs = (payload.messages || []).filter(m => m.role === "user");
+          const lastUserTxt = (uMsgs[uMsgs.length - 1]?.content || "").trim();
+          const newFact = detectExplicitMemory(lastUserTxt);
+          if (newFact) {
+            const saved = await addMemory(env, user.id, newFact, "user");
+            if (saved) { memories.unshift(saved); await emit({ memory_saved: saved.fact }); }
+          }
+
+          if (useWeb && lastUserTxt) {
+            const q = lastUserTxt.slice(0, 220);
+            await emit({ status_phase: "searching", status_label: "Recherche Web…", status_detail: q, status_progress: 35 });
+            const srcs = await webSearch(q, 6);
+            if (srcs.length) {
+              await emit({ web_sources: srcs });
+              const wb = `[RÉSULTATS WEB — ${new Date().toISOString().slice(0, 10)}]\nCite les sources pertinentes :\n\n` + srcs.map((s, i) => `[${i + 1}] ${s.title} (${s.url})\n${s.snippet}`).join("\n\n");
+              const ms = [...(payload.messages || [])]; ms.splice(Math.max(0, ms.length - 1), 0, { role: "system", content: wb }); payload.messages = ms;
             }
           }
 
@@ -782,7 +1284,6 @@ export default {
           let rt = await getRt(env);
           let alive = (rt.phase === "ready" && rt.tunnel_url) ? await checkTunnel(rt, 1800) : null;
 
-          // FAST PATH (< 1s): Instant Cloudflare Workers AI when requested OR when "auto" and Colab is asleep!
           const tryInstant = Boolean(env.AI) && (isExplicitInstant || (!isExplicitColab && !alive));
           if (tryInstant) {
             let cfKey = rm === "instant" ? "instant-qwen" : rm;
@@ -791,32 +1292,31 @@ export default {
               if (t === "fast") { cfKey = "instant-qwen"; payload.think = false; }
               else cfKey = t === "coder" ? "instant-coder" : "instant-qwen";
             }
-            try {
-              evalCount = await streamWorkersAi(env, cfKey, payload, emit);
-              return;
-            } catch (aiErr) {
-              if (isExplicitInstant) {
-                await emit({ status_phase: "booting", status_label: "Bascule sur Colab Pro…", status_detail: `Cloudflare AI occupé (${String(aiErr.message || "").slice(0, 80)}) — réveil Colab…`, status_progress: 15 });
+            const fallbackChain = [...new Set([cfKey, "instant-glm", "instant-gemma"])];
+            let lastAiErr = null;
+            for (const cand of fallbackChain) {
+              try {
+                const spec = INSTANT_MODELS[cand];
+                const cleanMsgs = prepareMessages(payload.messages, memories, spec.ctx);
+                await emit({ status_phase: "generating", status_label: spec.label, status_detail: "Génération instantanée en cours…", status_progress: 72, engine: "instant" });
+                evalCount = await streamWorkersAi(env, cand, cleanMsgs, payload, emit);
+                return;
+              } catch (aiErr) {
+                lastAiErr = aiErr;
               }
             }
+            await emit({ status_phase: "booting", status_label: "Bascule sur Colab Pro…", status_detail: `Mode Instantané occupé (${String(lastAiErr?.message || "").slice(0, 60)}) — réveil Colab…`, status_progress: 15, engine: "colab" });
           }
 
           // COLAB PRO UNCENSORED GPU PATH
           usedColab = true;
           if (!alive) {
-            const w = await wakeColab(env);
-            if (!w.ok) { await emit({ message: { role: "assistant", content: `Impossible de réveiller Colab : ${w.error}` }, done: true }); return; }
-            const deadline = Date.now() + 240_000;
-            let lastSig = "";
-            while (Date.now() < deadline) {
-              rt = await getRt(env);
-              const sig = `${rt.phase}|${rt.progress}|${rt.phase_label}|${rt.detail}`;
-              if (sig !== lastSig) { lastSig = sig; await emit({ status_phase: rt.phase, status_label: rt.phase_label, status_detail: rt.detail, status_progress: rt.progress }); }
-              if (rt.phase === "ready" && rt.tunnel_url) { alive = await checkTunnel(rt, 4500); if (alive) break; }
-              if (rt.phase === "error") { await emit({ message: { role: "assistant", content: `Erreur Colab : ${rt.detail}` }, done: true }); return; }
-              await new Promise(r => setTimeout(r, 1500));
+            const res = await ensureColabReady(env, emit);
+            if (!res.alive) {
+              await emit({ message: { role: "assistant", content: `Erreur Colab : ${res.error}` }, done: true });
+              return;
             }
-            if (!alive) { await emit({ message: { role: "assistant", content: "Réveil Colab expiré. Réessayez dans un instant ou utilisez le mode Instantané." }, done: true }); return; }
+            rt = res.rt; alive = res.alive;
           }
 
           let tier = "chat", chosen = rt.chat_model;
@@ -829,12 +1329,15 @@ export default {
           else if (rm === "coder" || rm === "heavy" || rm === "colab-coder") { tier = "coder"; chosen = rt.coder_model; }
           else { chosen = rm; tier = rm === rt.fast_model ? "fast" : (rm === rt.coder_model ? "coder" : "chat"); }
 
-          let maxMap = { fast: 131072, chat: 65536, coder: 65536 };
+          let maxMap = { fast: 49152, chat: 32768, coder: 32768 };
           try { maxMap = JSON.parse(rt.max_ctx_json || "{}"); } catch {}
-          const effCtx = clientCtx > 0 ? Math.min(Math.max(clientCtx, 8192), 262144) : (rt.preferred_ctx > 0 ? rt.preferred_ctx : (maxMap[tier] || 65536));
+          const effCtx = clientCtx > 0 ? Math.min(Math.max(clientCtx, 8192), 262144) : (rt.preferred_ctx > 0 ? rt.preferred_ctx : (maxMap[tier] || 32768));
+          const cleanMsgs = prepareMessages(payload.messages, memories, effCtx);
           payload.model = chosen;
+          payload.messages = cleanMsgs;
           payload.options = { ...(payload.options || {}), num_ctx: effCtx };
-          await emit({ routed_model: chosen, route_tier: tier, num_ctx: effCtx });
+          await emit({ routed_model: chosen, route_tier: tier, num_ctx: effCtx, engine: "colab" });
+          await emit({ status_phase: "generating", status_label: `Colab · ${chosen.split("/").pop().replace(/-abliterated/i, "")}`, status_detail: `Exécution GPU (${Math.round(effCtx / 1024)}K ctx)…`, status_progress: 88, engine: "colab" });
           await setRt(env, { last_activity_ts: Date.now() });
 
           const up = await fetch(`${rt.tunnel_url}/api/chat`, {
