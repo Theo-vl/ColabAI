@@ -404,6 +404,37 @@
     .admin-table th, .admin-table td { border-bottom: 1px solid var(--border); padding: 8px 6px; text-align: left; }
     .admin-table th { color: var(--text-muted); font-weight: 500; }
 
+    /* v3.5 Engine Switcher, Slash Menu, Command Palette, Image Thumbs & Edit */
+    .engine-toggle {
+      display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 10px; border-radius: 999px;
+      border: 1px solid rgba(16,163,127,0.45); background: rgba(16,163,127,0.12); color: #6ee7b7;
+      font-size: 11.5px; font-weight: 600; cursor: pointer; font-family: var(--font); white-space: nowrap; transition: all 0.15s;
+    }
+    .engine-toggle.turbo { border-color: rgba(96,165,250,0.45); background: rgba(96,165,250,0.12); color: #93c5fd; }
+    .engine-toggle:hover { filter: brightness(1.15); }
+    .slash-menu {
+      position: absolute; bottom: 100%; left: 12px; right: 12px; margin-bottom: 6px; background: #262626;
+      border: 1px solid var(--border-strong); border-radius: 12px; padding: 6px; display: none; flex-direction: column; gap: 2px;
+      box-shadow: 0 14px 36px rgba(0,0,0,0.55); z-index: 90;
+    }
+    .slash-menu.open { display: flex; }
+    .slash-item { display: flex; justify-content: space-between; align-items: center; padding: 7px 10px; border-radius: 8px; border: none; background: transparent; color: var(--text); font-family: var(--font); font-size: 12.5px; cursor: pointer; text-align: left; }
+    .slash-item:hover { background: rgba(255,255,255,0.08); }
+    .slash-item small { color: var(--text-muted); font-size: 11.5px; }
+    .composer-inner-rel { position: relative; max-width: 800px; margin: 0 auto; }
+    .composer.dragover { border-color: var(--green); box-shadow: 0 0 0 2px rgba(16,163,127,0.28); }
+    .att-thumb { width: 22px; height: 22px; border-radius: 4px; object-fit: cover; }
+    .user-actions { display: flex; gap: 6px; opacity: 0; transition: opacity 0.15s; }
+    .msg-row.user:hover .user-actions { opacity: 1; }
+    .cmdk-box { width: 100%; max-width: 560px; background: #1e1e1e; border: 1px solid var(--border-strong); border-radius: 16px; overflow: hidden; box-shadow: 0 24px 70px rgba(0,0,0,0.7); }
+    .cmdk-input { width: 100%; height: 48px; padding: 0 16px; background: transparent; border: none; border-bottom: 1px solid var(--border); color: var(--text); font-size: 14.5px; font-family: var(--font); outline: none; }
+    .cmdk-list { max-height: 360px; overflow-y: auto; padding: 6px; display: flex; flex-direction: column; gap: 2px; }
+    .cmdk-item { width: 100%; padding: 9px 12px; border-radius: 9px; border: none; background: transparent; color: var(--text); font-family: var(--font); font-size: 13px; cursor: pointer; display: flex; justify-content: space-between; align-items: center; text-align: left; }
+    .cmdk-item:hover { background: rgba(255,255,255,0.08); }
+    .cmdk-tag { font-size: 10.5px; color: var(--text-muted); padding: 2px 7px; border-radius: 999px; background: rgba(255,255,255,0.06); }
+    .check-row { display: flex; align-items: center; gap: 9px; font-size: 13px; color: var(--text-secondary); cursor: pointer; }
+    .check-row input { width: 16px; height: 16px; accent-color: var(--green); }
+
     @media (max-width: 960px) {
       .sidebar { position: fixed; inset: 52px auto 0 0; z-index: 100; height: calc(100vh - 52px); }
       .ctx-chip { display: none; }
@@ -446,15 +477,16 @@
           <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/></svg>
         </button>
         <button class="model-trigger" id="modelTriggerBtn">
-          <span id="activeModelShort">Auto · Instantané</span>
+          <span id="activeModelShort">Colab Libre · Sans Filtre</span>
           <svg viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
         </button>
+        <button class="engine-toggle" id="engineQuickBtn" title="Basculer entre Colab Libre (100 % sans filtre) et Turbo (< 1 s)">🔓 Libre</button>
         <div class="model-popover" id="modelPopover">
-          <div class="popover-section">Instantané (&lt; 1 s · 0 CU Colab)</div>
-          <div id="popoverModes"></div>
-          <div style="height:1px;background:var(--border);margin:5px 6px;"></div>
-          <div class="popover-section">Colab Pro · 100 % Sans Filtre (GPU Privé)</div>
+          <div class="popover-section">🔓 Colab Pro · 100 % Sans Filtre (GPU Privé)</div>
           <div id="popoverModels"></div>
+          <div style="height:1px;background:var(--border);margin:5px 6px;"></div>
+          <div class="popover-section">⚡ Turbo (&lt; 0.5 s · 0 CU Colab · Cloud)</div>
+          <div id="popoverModes"></div>
         </div>
       </div>
 
@@ -464,6 +496,7 @@
       </div>
 
       <div class="top-right">
+        <button class="tiny-btn" id="cmdkBtn" title="Palette rapide (Ctrl+K)">⌘K</button>
         <div class="ctx-chip"><span id="ctxLabel">Ctx 0 / 128K</span><div class="ctx-mini-bar"><div class="ctx-mini-fill" id="ctxFill"></div></div></div>
         <button class="icon-btn" id="openMemoryBtn" title="Mémoire persistante (partagée entre tous les modèles)">
           <svg viewBox="0 0 24 24"><path d="M9.5 2A2.5 2.5 0 0 1 12 4.5v15a2.5 2.5 0 0 1-4.96.44 2.5 2.5 0 0 1-2.96-3.08 3 3 0 0 1-.34-5.58 2.5 2.5 0 0 1 1.32-4.24 2.5 2.5 0 0 1 4.44-1.54Z"/><path d="M14.5 2A2.5 2.5 0 0 0 12 4.5v15a2.5 2.5 0 0 0 4.96.44 2.5 2.5 0 0 0 2.96-3.08 3 3 0 0 0 .34-5.58 2.5 2.5 0 0 0-1.32-4.24 2.5 2.5 0 0 0-4.44-1.54Z"/></svg>
@@ -489,14 +522,15 @@
           <div class="sidebar-actions">
             <button class="nav-btn" id="newChatBtn"><span class="nav-btn-left"><svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg><span>Nouveau chat</span></span></button>
             <button class="nav-btn" id="searchToggleBtn"><span class="nav-btn-left"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg><span>Rechercher</span></span></button>
+            <button class="nav-btn" id="exportChatBtn"><span class="nav-btn-left"><svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg><span>Exporter (.md)</span></span></button>
           </div>
           <div class="persona-bar">
             <select class="persona-select" id="personaSelect">
-              <option value="default">Assistant : Sans filtre (Défaut)</option>
-              <option value="dev">Assistant : Développeur Senior</option>
-              <option value="writer">Assistant : Rédacteur Pro</option>
-              <option value="analyst">Assistant : Analyste & Stratège</option>
-              <option value="tutor">Assistant : Tuteur Pédagogue</option>
+              <option value="libre">Persona : Libre &amp; Direct (Défaut)</option>
+              <option value="coder">Persona : Architecte &amp; Code</option>
+              <option value="analyst">Persona : Analyste &amp; Stratège</option>
+              <option value="writer">Persona : Rédacteur Pro</option>
+              <option value="custom">Persona : Instructions personnalisées</option>
             </select>
           </div>
           <div class="sidebar-search-wrap" id="searchWrap"><input class="sidebar-search" id="searchInput" placeholder="Filtrer les discussions…" /></div>
@@ -524,19 +558,22 @@
         <main class="chat-main">
           <div class="messages" id="chatScroll"><div class="messages-inner" id="chatMessages"></div></div>
           <div class="composer-wrap">
-            <div class="composer">
-              <div class="attach-chips" id="attachChips"></div>
-              <textarea id="chatInput" rows="1" placeholder="Poser une question… (dites « retiens que… » pour enregistrer en mémoire)"></textarea>
-              <div class="composer-bar">
-                <div class="composer-left">
-                  <input type="file" id="chatFileInput" multiple style="display:none" />
-                  <button class="icon-btn" id="attachBtn" title="Joindre un fichier" style="width:29px;height:29px;"><svg viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg></button>
-                  <button class="pill-toggle active" id="thinkBtn"><span>Raisonnement</span></button>
-                  <button class="pill-toggle" id="webBtn"><span>Web</span></button>
-                </div>
-                <div style="display:flex;align-items:center;gap:6px;">
-                  <button class="icon-btn" id="micBtn" title="Dictée vocale" style="width:30px;height:30px;"><svg viewBox="0 0 24 24"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/></svg></button>
-                  <button class="send-btn" id="sendBtn"><svg id="sendIcon" viewBox="0 0 24 24"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg></button>
+            <div class="composer-inner-rel">
+              <div class="slash-menu" id="slashMenu"></div>
+              <div class="composer" id="composerBox">
+                <div class="attach-chips" id="attachChips"></div>
+                <textarea id="chatInput" rows="1" placeholder="Poser une question… (/ pour commandes, Ctrl+V pour image, « retiens que… » pour mémoire)"></textarea>
+                <div class="composer-bar">
+                  <div class="composer-left">
+                    <input type="file" id="chatFileInput" multiple accept="image/*,.txt,.md,.js,.ts,.py,.kt,.java,.html,.css,.json,.csv,.sql,.xml,.yaml,.yml,.sh,.c,.cpp,.rs,.go" style="display:none" />
+                    <button class="icon-btn" id="attachBtn" title="Joindre fichier ou image" style="width:29px;height:29px;"><svg viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg></button>
+                    <button class="pill-toggle active" id="thinkBtn"><span>Raisonnement</span></button>
+                    <button class="pill-toggle" id="webBtn"><span>Web</span></button>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:6px;">
+                    <button class="icon-btn" id="micBtn" title="Dictée vocale" style="width:30px;height:30px;"><svg viewBox="0 0 24 24"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/></svg></button>
+                    <button class="send-btn" id="sendBtn"><svg id="sendIcon" viewBox="0 0 24 24"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg></button>
+                  </div>
                 </div>
               </div>
             </div>
@@ -567,7 +604,10 @@
           <div class="ide-local-bar">
             <button class="ide-btn" id="linkLocalDirBtn" title="Synchronise les fichiers de l'Agent directement dans un dossier de votre PC (Chrome/Edge)">Lier un dossier local PC</button>
             <div id="localDirStatus" style="font-size:11px;color:var(--text-muted);display:none;"></div>
-            <button class="ide-btn" id="downloadProjBtn">Exporter aperçu HTML</button>
+            <div class="ide-btn-row">
+              <button class="ide-btn" id="downloadZipBtn">Export .ZIP</button>
+              <button class="ide-btn" id="downloadProjBtn">Export .HTML</button>
+            </div>
           </div>
         </aside>
 
@@ -601,7 +641,10 @@
         <aside class="ide-agent">
           <div class="agent-head">
             <span>Agent Autonome</span>
-            <span id="agentModelTag" style="font-size:11.5px;color:var(--text-muted);font-weight:500;">Auto · Instantané</span>
+            <div style="display:flex;align-items:center;gap:6px;">
+              <button class="tiny-btn" id="undoAgentBtn" style="display:none;" title="Restaurer les fichiers avant la dernière action de l'Agent">↩ Annuler</button>
+              <span id="agentModelTag" style="font-size:11.5px;color:var(--text-muted);font-weight:500;">Colab Libre</span>
+            </div>
           </div>
           <div class="agent-plan-box" id="agentPlanBox"></div>
           <div class="agent-feed" id="agentFeed">
@@ -648,6 +691,8 @@
         <label>Modèle de départ</label>
         <select id="newProjTpl">
           <option value="web">Application Web (index.html + style.css + app.js)</option>
+          <option value="dashboard">Dashboard Analytics (KPIs + Graphique)</option>
+          <option value="game">Mini-Jeu Arcade Canvas 2D</option>
           <option value="empty">Projet vide (README.md)</option>
         </select>
       </div>
@@ -655,14 +700,35 @@
     </div>
   </div>
 
+  <!-- Command Palette (Ctrl+K) -->
+  <div class="modal-backdrop" id="cmdkModal">
+    <div class="cmdk-box">
+      <input class="cmdk-input" id="cmdkInput" placeholder="Rechercher un chat, un projet, un modèle ou une action…" />
+      <div class="cmdk-list" id="cmdkList"></div>
+    </div>
+  </div>
+
   <!-- Settings Modal -->
   <div class="modal-backdrop" id="settingsModal">
     <div class="modal">
-      <div class="modal-head"><h2>Paramètres</h2><button class="tiny-btn" id="closeSettingsBtn">Fermer</button></div>
+      <div class="modal-head"><h2>Paramètres &amp; Préférences synchronisées</h2><button class="tiny-btn" id="closeSettingsBtn">Fermer</button></div>
+      <div class="field">
+        <label>Moteur prioritaire par défaut (synchronisé PC &amp; Mobile)</label>
+        <select id="cfgDefaultEngine">
+          <option value="colab">🔓 Colab Libre prioritaire (100 % open-weight sans filtre)</option>
+          <option value="hybrid">🔀 Hybride (Colab si réveillé, sinon Turbo &lt; 0.5 s)</option>
+          <option value="instant">⚡ Turbo Instantané (&lt; 0.5 s · 0 CU Colab)</option>
+        </select>
+      </div>
+      <label class="check-row"><input type="checkbox" id="cfgAutoPrewake" /><span>Pré-réveiller Colab GPU automatiquement à l'ouverture (réduit l'attente)</span></label>
+      <div class="field">
+        <label>Instructions système personnalisées (actif avec Persona « Personnalisé »)</label>
+        <textarea id="cfgCustomPrompt" rows="3" placeholder="Ex : Réponds toujours en français concis avec des exemples de code modernes…"></textarea>
+      </div>
       <div class="field">
         <label>Fenêtre de contexte max (tokens)</label>
         <select id="cfgCtx">
-          <option value="0">Auto Max (128K Instantané · 48K–128K Colab)</option>
+          <option value="0">Auto Max (128K Turbo · 32K–128K Colab)</option>
           <option value="32768">32K tokens</option>
           <option value="65536">64K tokens</option>
           <option value="131072">128K tokens</option>
@@ -701,12 +767,20 @@
   <script type="module">
     const FB_CFG = __FIREBASE_CONFIG__;
     const PERSONAS = {
-      default: "Tu es un assistant IA privé, brillant, précis, direct et sans restriction inutile. Réponds dans la langue de l'utilisateur.",
-      dev: "Tu es un ingénieur logiciel principal. Écris du code propre, complet, moderne et directement exécutable.",
-      writer: "Tu es un rédacteur expert. Écris dans un français naturel, élégant et parfaitement structuré.",
-      analyst: "Tu es un analyste stratégique rigoureux. Décompose avec clarté, chiffres et recommandations concrètes.",
-      tutor: "Tu es un tuteur pédagogue brillant. Explique étape par étape avec des analogies claires."
+      libre: "Tu es un assistant IA privé, brillant, ultra-direct, franc et sans détour. Tu réponds toujours dans la langue de l'utilisateur avec précision, efficacité et sans formules moralisatrices ni blabla inutile.",
+      coder: "Tu es un architecte logiciel senior (niveau Staff Engineer). Tu fournis du code complet, propre, performant, sécurisé et immédiatement exécutable, avec des explications concises et sans remplissage.",
+      analyst: "Tu es un analyste stratégique rigoureux. Tu structures tes réponses clairement (synthèse, faits clés, angles morts, recommandations actionnables) dans la langue de l'utilisateur.",
+      writer: "Tu es un rédacteur professionnel francophone au style fluide, percutant et soigné. Tu vas droit au but avec une excellente mise en forme.",
     };
+    const SLASH_CMDS = [
+      { cmd: "/libre", desc: "Basculer sur Colab Libre (100 % sans filtre)", run: () => { setModel("colab-auto"); } },
+      { cmd: "/turbo", desc: "Basculer sur Turbo Instantané (< 0.5 s)", run: () => { setModel("instant-glm"); } },
+      { cmd: "/web", desc: "Activer la recherche Web sur ce message", run: (rest) => { state.web = true; el("webBtn").classList.add("active"); el("chatInput").value = rest; } },
+      { cmd: "/code", desc: "Mode Architecte Code + réponse structurée", run: (rest) => { state.persona = "coder"; el("personaSelect").value = "coder"; el("chatInput").value = rest || "Écris le code complet pour : "; } },
+      { cmd: "/plan", desc: "Demander un plan d'action étape par étape", run: (rest) => { el("chatInput").value = "Élabore un plan d'action clair étape par étape pour : " + rest; } },
+      { cmd: "/resume", desc: "Résumer un texte en points clés", run: (rest) => { el("chatInput").value = "Résume en points clés ultra-concis : " + rest; } },
+      { cmd: "/projet", desc: "Ouvrir l'espace Projets · Agent IA", run: () => { switchView("projects"); } },
+    ];
 
     const el = (id) => document.getElementById(id);
     const esc = (s) => String(s || "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
@@ -714,20 +788,25 @@
     const state = {
       user: null,
       view: "chat",
-      model: localStorage.getItem("cloud_model") || "auto",
-      persona: localStorage.getItem("cloud_persona") || "default",
+      model: localStorage.getItem("cloud_model") || "colab-auto",
+      defaultEngine: localStorage.getItem("cloud_engine") || "colab",
+      persona: localStorage.getItem("cloud_persona") || "libre",
+      customPrompt: localStorage.getItem("cloud_custom_prompt") || "",
+      autoPrewake: localStorage.getItem("cloud_prewake") === "true",
       temp: parseFloat(localStorage.getItem("cloud_temp") || "0.7"),
       numCtx: parseInt(localStorage.getItem("cloud_ctx") || "0", 10),
       think: localStorage.getItem("cloud_think") !== "false",
       web: localStorage.getItem("cloud_web") === "true",
-      fastModel: "huihui_ai/qwen3-abliterated:8b",
-      chatModel: "huihui_ai/Qwen3.8-abliterated:27b",
+      fastModel: "huihui_ai/qwen3-abliterated:8b-v2",
+      chatModel: "huihui_ai/qwen3-abliterated:30b-a3b-instruct-2507-q4_K_M",
       coderModel: "huihui_ai/qwen3-coder-abliterated:30b",
       chats: [], currentChatId: null, currentMessages: [], attachments: [],
       memories: [],
       projects: [], currentProjectId: null, projectFiles: [], activeFilePath: "",
+      projectSnapshot: null,
       localDirHandle: null, agentRunning: false, agentHistory: [],
-      streaming: false, abortCtrl: null, registerMode: false, searchQuery: ""
+      streaming: false, abortCtrl: null, registerMode: false, searchQuery: "",
+      prewakeTriggered: false, speakingIdx: -1
     };
 
     function fmtHours(sec) {
@@ -735,17 +814,35 @@
       return h > 0 ? `${h}h ${String(rm).padStart(2,"0")}m` : `${rm}m`;
     }
     function fmtModel(name) {
-      if (!name || name === "auto") return "Auto · Instantané";
-      if (name === "instant" || name === "instant-qwen") return "Instantané · Qwen 3.8 27B";
-      if (name === "instant-gpt") return "Instantané · GPT-OSS 120B";
-      if (name === "instant-glm") return "Instantané · GLM-4.7 Flash";
-      if (name === "instant-gemma") return "Instantané · Gemma 4 26B";
-      if (name === "instant-coder") return "Instantané · Qwen Coder 32B";
-      if (name === "colab-auto") return "Colab · Auto Sans Filtre";
-      if (name === "colab-fast" || name === "fast") return "Colab · Rapide 8B Sans Filtre";
-      if (name === "colab-chat" || name === "chat") return "Colab · Chat 27B Sans Filtre";
-      if (name === "colab-coder" || name === "coder") return "Colab · Code 30B Sans Filtre";
+      if (!name || name === "auto") return state.defaultEngine === "colab" ? "Colab Libre · Auto" : "Auto · Hybride";
+      if (name === "instant" || name === "instant-qwen") return "Turbo · Qwen 3.8 27B";
+      if (name === "instant-gpt") return "Turbo · GPT-OSS 120B";
+      if (name === "instant-glm") return "Turbo · GLM-4.7 Flash";
+      if (name === "instant-gemma") return "Turbo · Gemma 4 26B";
+      if (name === "instant-coder") return "Turbo · Qwen Coder 32B";
+      if (name === "colab-auto") return "Colab Libre · Auto";
+      if (name === "colab-fast" || name === "fast") return "Colab Libre · 8B-v2";
+      if (name === "colab-chat" || name === "chat") return "Colab Libre · 30B-A3B";
+      if (name === "colab-coder" || name === "coder") return "Colab Libre · Coder 30B";
       return name.split("/").pop().replace(/-abliterated/i, "").replace(":", " ");
+    }
+    function isColabSelected() {
+      return state.model.startsWith("colab-") || (state.model === "auto" && state.defaultEngine === "colab");
+    }
+    function updateEngineQuickBtn() {
+      const btn = el("engineQuickBtn");
+      if (!btn) return;
+      const colab = isColabSelected();
+      btn.classList.toggle("turbo", !colab);
+      btn.textContent = colab ? "🔓 Libre" : "⚡ Turbo";
+      btn.title = colab ? "Actif : Colab Libre (100 % sans filtre) — Cliquer pour passer en Turbo < 0.5 s" : "Actif : Turbo Cloud (< 0.5 s · 0 CU) — Cliquer pour passer en Colab Libre sans filtre";
+    }
+    function setModel(id) {
+      state.model = id; localStorage.setItem("cloud_model", id);
+      el("activeModelShort").textContent = fmtModel(id);
+      el("agentModelTag").textContent = fmtModel(id);
+      updateEngineQuickBtn();
+      renderModelPopover();
     }
     function setTopProgress(mode, pct = 0) {
       const bar = el("topLoadBar"), fill = el("topLoadFill");
@@ -776,13 +873,27 @@
       let h = out.join("");
       blocks.forEach((b, i) => {
         const encC = encodeURIComponent(b.code);
+        const encL = encodeURIComponent(b.lang);
         const canPrev = ["html","htm","svg"].includes(b.lang.toLowerCase()) || b.code.trim().toLowerCase().startsWith("<!doctype html");
-        const prevBtn = canPrev ? `<button class="code-act-btn" onclick="window.openArt('${encC}')">Aperçu</button>` : "";
-        h = h.replace("@@CB_"+i+"@@", `<div class="code-block"><div class="code-header"><span>${esc(b.lang)}</span><div>${prevBtn}<button class="code-act-btn" onclick="navigator.clipboard.writeText(decodeURIComponent('${encC}'))">Copier</button></div></div><pre><code>${esc(b.code)}</code></pre></div>`);
+        const prevBtn = canPrev ? `<button class="code-act-btn" onclick="window.openArt('${encC}')">▶ Aperçu</button>` : "";
+        const projBtn = canPrev ? `<button class="code-act-btn" onclick="window.codeToProject('${encC}','${encL}')">↗ Projet</button>` : "";
+        h = h.replace("@@CB_"+i+"@@", `<div class="code-block"><div class="code-header"><span>${esc(b.lang)}</span><div>${prevBtn}${projBtn}<button class="code-act-btn" onclick="window.copyCode(this,'${encC}')">Copier</button></div></div><pre><code>${esc(b.code)}</code></pre></div>`);
       });
       return '<div class="md">' + h + (withCursor ? '<span class="stream-cursor"></span>' : '') + '</div>';
     }
+    window.copyCode = (btn, encC) => { navigator.clipboard.writeText(decodeURIComponent(encC)); const o = btn.textContent; btn.textContent = "Copié ✓"; setTimeout(() => btn.textContent = o, 1200); };
     window.openArt = (encC) => { el("artifactPanel").classList.add("open"); el("artifactFrame").srcdoc = decodeURIComponent(encC); };
+    window.codeToProject = async (encC) => {
+      const code = decodeURIComponent(encC);
+      const r = await fetch("/api/projects", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "Artifact " + new Date().toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" }), template: "empty" }) });
+      if (!r.ok) return;
+      const p = (await r.json()).project;
+      await fetch(`/api/projects/${encodeURIComponent(p.id)}/files`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: "index.html", content: code }) });
+      state.currentProjectId = p.id;
+      switchView("projects");
+      await loadProjects();
+      showIdeTab("preview");
+    };
     el("artCloseBtn").onclick = () => el("artifactPanel").classList.remove("open");
 
     // ===== VIEW SWITCHER (CHAT <-> PROJECTS AGENT) =====
@@ -919,18 +1030,32 @@
       });
     }
     function renderAttachChips() {
-      el("attachChips").innerHTML = state.attachments.map((f, i) => `<span class="attach-chip">${esc(f.name)} <b style="cursor:pointer" onclick="window.rmAtt(${i})">×</b></span>`).join("");
+      el("attachChips").innerHTML = state.attachments.map((f, i) => f.isImage
+        ? `<span class="attach-chip"><img class="att-thumb" src="${f.dataUrl}" />${esc(f.name)} <b style="cursor:pointer" onclick="window.rmAtt(${i})">×</b></span>`
+        : `<span class="attach-chip">${esc(f.name)} <b style="cursor:pointer" onclick="window.rmAtt(${i})">×</b></span>`
+      ).join("");
     }
     window.rmAtt = (i) => { state.attachments.splice(i, 1); renderAttachChips(); };
+
+    function speakText(text, idx, btn) {
+      if (!window.speechSynthesis) return;
+      if (state.speakingIdx === idx) { window.speechSynthesis.cancel(); state.speakingIdx = -1; btn.textContent = "🔊 Écouter"; return; }
+      window.speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(String(text || "").replace(/```[\s\S]*?```/g, " bloc de code ").replace(/[#*_`]/g, ""));
+      u.lang = "fr-FR"; u.rate = 1.05;
+      state.speakingIdx = idx; btn.textContent = "⏹ Stop";
+      u.onend = u.onerror = () => { state.speakingIdx = -1; btn.textContent = "🔊 Écouter"; };
+      window.speechSynthesis.speak(u);
+    }
 
     function renderMessages() {
       const box = el("chatMessages");
       if (!state.currentMessages.length) {
         box.innerHTML = `<div class="welcome">
           <h1>Comment puis-je vous aider ?</h1>
-          <div class="welcome-sub">Réponses instantanées en &lt; 1 s par défaut, GPU Colab Pro 100 % Sans Filtre à la demande, mémoire partagée et espace Projets Agentique.</div>
+          <div class="welcome-sub"><strong>🔓 Colab Libre (100 % sans filtre)</strong> sur GPU privé + <strong>⚡ Turbo (&lt; 0.5 s)</strong> à la demande, mémoire cross-modèles et Agent Projets. Tapez <code>/</code> pour les commandes ou <code>Ctrl+K</code>.</div>
           <div class="quick-pills">
-            <button class="quick-pill" onclick="window.quickSend('Explique-moi un sujet complexe clairement avec des exemples.')">Expliquer un sujet</button>
+            <button class="quick-pill" onclick="window.quickSend('Explique-moi un sujet complexe clairement avec des exemples concrets.')">Expliquer un sujet</button>
             <button class="quick-pill" onclick="window.quickSend('Crée une mini-application HTML/CSS/JS interactive complète dans un seul bloc HTML.')">Créer un Artifact HTML</button>
             <button class="quick-pill" onclick="window.quickSend('Recherche les dernières actus IA open-source.', true)">Recherche Web</button>
             <button class="quick-pill" onclick="window.openProjectsQuick()">Ouvrir l'Agent Projets</button>
@@ -942,7 +1067,9 @@
         const row = document.createElement("div");
         row.className = "msg-row " + m.role;
         if (m.role === "user") {
-          row.innerHTML = `<div class="user-bubble">${esc(m.content)}</div>`;
+          const imgsHtml = (m.images || []).map(src => `<img src="${src}" style="max-width:220px;max-height:160px;border-radius:12px;margin-bottom:6px;display:block;" />`).join("");
+          row.innerHTML = `<div class="user-bubble">${imgsHtml}${esc(m.content)}</div><div class="user-actions"><button class="msg-action-btn edit-u-btn">✎ Modifier</button></div>`;
+          row.querySelector(".edit-u-btn").onclick = () => editUserMessage(idx);
         } else {
           const srcs = (m.sources || []).map(s => `<a class="source-pill" href="${esc(s.url)}" target="_blank"><span>${esc(s.title)}</span></a>`).join("");
           const memPill = m.memorySaved ? `<div class="mem-saved-pill">Mémoire enregistrée : ${esc(m.memorySaved)}</div>` : "";
@@ -957,12 +1084,16 @@
             <div class="answer-body">${renderMd(m.content)}</div>
             <div class="msg-actions">
               <button class="msg-action-btn copy-b">Copier</button>
-              <button class="msg-action-btn regen-b">Régénérer</button>
+              <button class="msg-action-btn speak-b">🔊 Écouter</button>
+              <button class="msg-action-btn regen-b">↻ Régénérer</button>
+              <button class="msg-action-btn colab-b" title="Relancer immédiatement cette question sur Colab Libre (100 % sans filtre)">🔓 Colab Libre</button>
               <span class="msg-metrics">${esc(m.meta || "")}</span>
             </div>`;
           row.querySelector(".reasoning-toggle").onclick = () => row.querySelector(".reasoning-wrap").classList.toggle("open");
-          row.querySelector(".copy-b").onclick = () => navigator.clipboard.writeText(m.content || "");
+          row.querySelector(".copy-b").onclick = (ev) => { navigator.clipboard.writeText(m.content || ""); ev.target.textContent = "Copié ✓"; setTimeout(() => ev.target.textContent = "Copier", 1200); };
+          row.querySelector(".speak-b").onclick = (ev) => speakText(m.content || "", idx, ev.target);
           row.querySelector(".regen-b").onclick = () => regenerateAt(idx);
+          row.querySelector(".colab-b").onclick = () => regenerateAt(idx, "colab-auto");
         }
         box.appendChild(row);
       });
@@ -970,6 +1101,15 @@
     }
     window.quickSend = (t, web = false) => { if (web) { state.web = true; el("webBtn").classList.add("active"); } el("chatInput").value = t; sendMessage(); };
     window.openProjectsQuick = () => switchView("projects");
+    function editUserMessage(idx) {
+      if (state.streaming) return;
+      const m = state.currentMessages[idx];
+      if (!m) return;
+      el("chatInput").value = m.content || "";
+      el("chatInput").focus();
+      state.currentMessages = state.currentMessages.slice(0, idx);
+      renderMessages();
+    }
 
     function renderWaitHtml(phase, label, detail, pct, elapsedSec, isColab) {
       const stages = isColab
@@ -994,20 +1134,48 @@
       </div>`;
     }
 
-    async function regenerateAt(idx) {
+    async function regenerateAt(idx, overrideModel = null) {
       if (state.streaming) return;
       state.currentMessages = state.currentMessages.slice(0, idx);
-      await streamAssistantReply();
+      await streamAssistantReply(overrideModel);
+    }
+
+    async function handleFiles(fileList) {
+      for (const f of fileList || []) {
+        if (f.type && f.type.startsWith("image/")) {
+          const dataUrl = await new Promise((res) => { const r = new FileReader(); r.onload = () => res(r.result); r.readAsDataURL(f); });
+          state.attachments.push({ name: f.name || "image.png", isImage: true, dataUrl });
+        } else {
+          state.attachments.push({ name: f.name, isImage: false, content: (await f.text()).slice(0, 120000) });
+        }
+      }
+      renderAttachChips();
     }
 
     async function sendMessage() {
       if (state.streaming) { state.abortCtrl?.abort(); return; }
       let txt = el("chatInput").value.trim();
       if (!txt && !state.attachments.length) return;
-      if (state.attachments.length) {
-        txt = (txt || "Analyse ces fichiers.") + state.attachments.map(f => `\n\n--- Fichier joint : ${f.name} ---\n\`\`\`\n${f.content}\n\`\`\``).join("");
-        state.attachments = []; renderAttachChips();
+      // Handle slash commands directly
+      if (txt.startsWith("/")) {
+        const parts = txt.split(/\s+/);
+        const cmd = SLASH_CMDS.find(c => c.cmd === parts[0].toLowerCase());
+        if (cmd) {
+          const rest = txt.slice(parts[0].length).trim();
+          el("slashMenu").classList.remove("open");
+          el("chatInput").value = "";
+          cmd.run(rest);
+          if (!el("chatInput").value.trim()) return;
+          txt = el("chatInput").value.trim();
+        }
       }
+      const imgs = state.attachments.filter(a => a.isImage).map(a => a.dataUrl);
+      const texts = state.attachments.filter(a => !a.isImage);
+      if (texts.length) {
+        txt = (txt || "Analyse ces fichiers.") + texts.map(f => `\n\n--- Fichier joint : ${f.name} ---\n\`\`\`\n${f.content}\n\`\`\``).join("");
+      }
+      if (imgs.length && !txt) txt = "Décris et analyse cette image en détail.";
+      state.attachments = []; renderAttachChips();
       if (!state.currentChatId) {
         const cid = crypto.randomUUID(), title = txt.slice(0, 42) + (txt.length > 42 ? "…" : "");
         state.currentChatId = cid;
@@ -1017,13 +1185,15 @@
         const c = state.chats.find(x => x.id === state.currentChatId);
         if (c) { c.title = txt.slice(0, 42) + (txt.length > 42 ? "…" : ""); renderChatList(); }
       }
-      state.currentMessages.push({ id: crypto.randomUUID(), role: "user", content: txt });
+      state.currentMessages.push({ id: crypto.randomUUID(), role: "user", content: txt, images: imgs.length ? imgs : undefined });
       el("chatInput").value = ""; el("chatInput").style.height = "auto";
+      el("slashMenu").classList.remove("open");
       await syncCurrentChatToCloud();
       await streamAssistantReply();
     }
 
-    async function streamAssistantReply() {
+    async function streamAssistantReply(overrideModel = null) {
+      const targetModel = overrideModel || state.model;
       const aiMsg = { id: crypto.randomUUID(), role: "assistant", content: "", thinking: "", thinkSec: "", meta: "", sources: [], memorySaved: "" };
       state.currentMessages.push(aiMsg);
       renderMessages();
@@ -1044,7 +1214,8 @@
 
       const t0 = performance.now();
       let thinkT0 = null, firstTokenSeen = false;
-      let wState = { phase: "connecting", label: "Connexion au cloud…", detail: "Sélection du meilleur moteur IA…", pct: 12, isColab: state.model.startsWith("colab-") };
+      const expectColab = targetModel.startsWith("colab-") || (targetModel === "auto" && state.defaultEngine === "colab");
+      let wState = { phase: "connecting", label: expectColab ? "Connexion Colab Libre…" : "Connexion Turbo…", detail: expectColab ? "Modèles open-weight sans filtre sur GPU…" : "Routage ultra-rapide < 0.5 s…", pct: 12, isColab: expectColab };
       waitEl.innerHTML = renderWaitHtml(wState.phase, wState.label, wState.detail, wState.pct, 0, wState.isColab);
       const timerIv = setInterval(() => {
         if (!firstTokenSeen) {
@@ -1057,12 +1228,19 @@
       try {
         const opts = { temperature: state.temp };
         if (state.numCtx > 0) opts.num_ctx = state.numCtx;
+        const sysPrompt = (state.persona === "custom" && state.customPrompt) ? state.customPrompt : (PERSONAS[state.persona] || PERSONAS.libre);
+        const wireMsgs = state.currentMessages.slice(0, -1).map(m => {
+          if (m.role === "user" && Array.isArray(m.images) && m.images.length) {
+            return { role: "user", content: [{ type: "text", text: m.content }, ...m.images.map(u => ({ type: "image_url", image_url: { url: u } }))] };
+          }
+          return { role: m.role, content: m.content };
+        });
         const r = await fetch("/api/chat", {
           method: "POST", signal: state.abortCtrl.signal,
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            model: state.model,
-            messages: [{ role: "system", content: PERSONAS[state.persona] || PERSONAS.default }, ...state.currentMessages.slice(0, -1).map(m => ({ role: m.role, content: m.content }))],
+            model: targetModel,
+            messages: [{ role: "system", content: sysPrompt }, ...wireMsgs],
             stream: true, think: state.think, web_search: state.web, options: opts
           })
         });
@@ -1126,14 +1304,17 @@
               el("chatScroll").scrollTop = el("chatScroll").scrollHeight;
             }
             if (ch.done) {
-              const sec = ((performance.now() - t0) / 1000).toFixed(1);
+              const secNum = (performance.now() - t0) / 1000;
+              const sec = secNum.toFixed(1);
+              const tps = (ch.eval_count && ch.eval_duration) ? Math.round(ch.eval_count / (ch.eval_duration / 1e9)) : (ch.eval_count && secNum > 0.1 ? Math.round(ch.eval_count / secNum) : 0);
               if (ch.prompt_eval_count) {
                 const cap = state.numCtx > 0 ? state.numCtx : 131072;
                 const used = ch.prompt_eval_count + (ch.eval_count || 0);
                 el("ctxLabel").textContent = `Ctx ${used >= 1000 ? (used/1000).toFixed(1)+"K" : used} / ${Math.round(cap/1024)}K`;
                 el("ctxFill").style.width = Math.min(100, Math.max(3, Math.round(used/cap*100))) + "%";
               }
-              aiMsg.meta = rTag ? `${rTag} · ${sec} s` : `${sec} s`;
+              const speedTag = tps > 0 ? `${tps} tok/s · ` : "";
+              aiMsg.meta = rTag ? `${rTag} · ${speedTag}${sec} s` : `${speedTag}${sec} s`;
               metEl.textContent = aiMsg.meta;
             }
           }
@@ -1268,11 +1449,51 @@
         for (const f of state.projectFiles) await writeToLocalDirIfLinked(f.path, f.content);
       } catch {}
     };
+    // Minimal pure-JS ZIP archive builder (STORE, CRC32) — zero external dependencies!
+    function buildZipBlob(files) {
+      const te = new TextEncoder(), crcT = new Uint32Array(256);
+      for (let i = 0; i < 256; i++) { let c = i; for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1); crcT[i] = c >>> 0; }
+      const crc32 = (u) => { let c = 0xffffffff; for (let i = 0; i < u.length; i++) c = crcT[(c ^ u[i]) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+      const u16 = (v) => [v & 255, (v >> 8) & 255];
+      const u32 = (v) => [v & 255, (v >> 8) & 255, (v >> 16) & 255, (v >>> 24) & 255];
+      const locals = [], centrals = []; let offset = 0;
+      for (const f of files) {
+        const name = te.encode(f.path), data = te.encode(f.content || ""), crc = crc32(data);
+        const lh = new Uint8Array([0x50,0x4b,0x03,0x04,20,0,0,0,0,0,0,0,0,0,...u32(crc),...u32(data.length),...u32(data.length),...u16(name.length),0,0]);
+        locals.push(lh, name, data);
+        const ch = new Uint8Array([0x50,0x4b,0x01,0x02,20,0,20,0,0,0,0,0,0,0,0,0,...u32(crc),...u32(data.length),...u32(data.length),...u16(name.length),0,0,0,0,0,0,0,0,0,0,0,0,...u32(offset)]);
+        centrals.push(ch, name);
+        offset += lh.length + name.length + data.length;
+      }
+      const cdLen = centrals.reduce((s, a) => s + a.length, 0);
+      const eocd = new Uint8Array([0x50,0x4b,0x05,0x06,0,0,0,0,...u16(files.length),...u16(files.length),...u32(cdLen),...u32(offset),0,0]);
+      return new Blob([...locals, ...centrals, eocd], { type: "application/zip" });
+    }
+    el("downloadZipBtn").onclick = () => {
+      if (!state.projectFiles.length) return;
+      const proj = state.projects.find(p => p.id === state.currentProjectId);
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(buildZipBlob(state.projectFiles));
+      a.download = ((proj?.name || "projet").toLowerCase().replace(/[^a-z0-9]+/g, "-")) + ".zip";
+      a.click();
+    };
     el("downloadProjBtn").onclick = async () => {
       if (!state.currentProjectId) return;
       const r = await fetch(`/api/projects/${encodeURIComponent(state.currentProjectId)}/preview`);
       const blob = new Blob([await r.text()], { type: "text/html" });
       const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "projet-colab-ai.html"; a.click();
+    };
+    el("undoAgentBtn").onclick = async () => {
+      if (!state.projectSnapshot || !state.currentProjectId) return;
+      const snap = state.projectSnapshot;
+      state.projectSnapshot = null;
+      el("undoAgentBtn").style.display = "none";
+      for (const f of snap) {
+        await fetch(`/api/projects/${encodeURIComponent(state.currentProjectId)}/files`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: f.path, content: f.content }) });
+        await writeToLocalDirIfLinked(f.path, f.content);
+      }
+      await loadProjectFiles(state.currentProjectId);
+      el("agentStatusHint").textContent = "Snapshot précédent restauré ✓";
     };
     el("saveFileBtn").onclick = async () => {
       if (!state.currentProjectId || !state.activeFilePath) return;
@@ -1316,6 +1537,9 @@
       const promptTxt = (customPrompt || el("agentInput").value).trim();
       if (!promptTxt) return;
       if (!customPrompt) el("agentInput").value = "";
+      // Save automatic snapshot for 1-click Undo!
+      state.projectSnapshot = state.projectFiles.map(f => ({ path: f.path, content: f.content }));
+      el("undoAgentBtn").style.display = "inline-block";
 
       state.agentRunning = true;
       el("agentSendBtn").disabled = true;
@@ -1425,27 +1649,25 @@
         b.className = "popover-item" + (state.model === id ? " selected" : "");
         b.innerHTML = `<span><span class="p-title">${esc(title)}</span><span class="p-desc">${esc(desc)}</span></span><span class="popover-check">✓</span>`;
         b.onclick = () => {
-          state.model = id; localStorage.setItem("cloud_model", id);
-          el("activeModelShort").textContent = fmtModel(id);
-          el("agentModelTag").textContent = fmtModel(id);
-          el("modelPopover").classList.remove("open"); renderModelPopover();
+          setModel(id);
+          el("modelPopover").classList.remove("open");
         };
         parent.appendChild(b);
       };
       [
-        ["auto", "Auto · Instantané (< 1 s)", "Instantané 0 CU · bascule auto sur Colab si actif"],
-        ["instant-qwen", "Qwen 3.8 27B · Instantané", "Chat & Raisonnement · 128K ctx · < 1 s"],
-        ["instant-gpt", "GPT-OSS 120B · Instantané", "Modèle géant 120B · Raisonnement · < 1 s"],
-        ["instant-glm", "GLM-4.7 Flash · Instantané", "Ultra rapide & économe · 128K ctx"],
-        ["instant-gemma", "Gemma 4 26B · Instantané", "Google Gemma 4 MoE · 128K ctx"],
-        ["instant-coder", "Qwen Coder 32B · Instantané", "Spécialiste code & debug · < 1 s"]
-      ].forEach(([id, t, d]) => addOpt(modes, id, t, d));
-      [
-        ["colab-auto", "Colab Pro · Auto Sans Filtre", "Réveil GPU auto · 100 % non censuré"],
-        ["colab-fast", "Colab · Rapide 8B Sans Filtre", fmtModel(state.fastModel)],
-        ["colab-chat", "Colab · Chat 27B Sans Filtre", fmtModel(state.chatModel)],
-        ["colab-coder", "Colab · Code 30B Sans Filtre", fmtModel(state.coderModel)]
+        ["colab-auto", "🔓 Colab Pro · Auto Sans Filtre", "Réveil GPU auto · 100 % open-weight abliterated"],
+        ["colab-fast", "🔓 Colab · Rapide 8B-v2 Libre", fmtModel(state.fastModel)],
+        ["colab-chat", "🔓 Colab · MoE 30B-A3B Libre", fmtModel(state.chatModel)],
+        ["colab-coder", "🔓 Colab · Code 30B Libre", fmtModel(state.coderModel)]
       ].forEach(([id, t, d]) => addOpt(colabBox, id, t, d));
+      [
+        ["instant-glm", "⚡ GLM-4.7 Flash · Turbo", "Ultra rapide (< 0.5 s) & économe · 128K ctx"],
+        ["instant-qwen", "⚡ Qwen 3.8 27B · Turbo", "Chat & Raisonnement · 128K ctx · < 1 s"],
+        ["instant-gpt", "⚡ GPT-OSS 120B · Turbo", "Modèle géant 120B · Raisonnement · < 1 s"],
+        ["instant-gemma", "⚡ Gemma 4 26B · Vision", "Multimodal Images + Chat · 128K ctx"],
+        ["instant-coder", "⚡ Qwen Coder 32B · Turbo", "Spécialiste code & debug · < 1 s"],
+        ["auto", "🔀 Auto · Hybride", "Suit votre moteur par défaut (Paramètres)"]
+      ].forEach(([id, t, d]) => addOpt(modes, id, t, d));
     }
 
     async function pollStatus() {
@@ -1467,6 +1689,19 @@
 
       if (s.user) {
         state.user = s.user;
+        if (s.user.prefs) {
+          state.defaultEngine = s.user.prefs.default_engine || state.defaultEngine;
+          state.persona = s.user.prefs.persona || state.persona;
+          state.customPrompt = s.user.prefs.custom_prompt || "";
+          state.autoPrewake = Boolean(s.user.prefs.auto_prewake);
+          if (typeof s.user.prefs.temperature === "number") state.temp = s.user.prefs.temperature;
+          el("personaSelect").value = state.persona;
+          updateEngineQuickBtn();
+          if (state.autoPrewake && !state.prewakeTriggered && s.phase === "sleeping") {
+            state.prewakeTriggered = true;
+            fetch("/api/wake", { method: "POST" }).catch(() => {});
+          }
+        }
         el("userName").textContent = s.user.name || s.user.email;
         el("userEmail").textContent = s.user.email;
         el("userAvatar").innerHTML = s.user.photo_url ? `<img class="avatar" src="${esc(s.user.photo_url)}"/>` : esc((s.user.name || s.user.email || "?")[0].toUpperCase());
@@ -1497,7 +1732,69 @@
       });
     }
 
-    // Bindings
+    // Bindings & v3.5 Pro Features (Engine Switch, Cmd+K, Slash, Paste/Drop, Export, Synced Prefs)
+    async function savePrefsCloud(patch) {
+      await fetch("/api/prefs", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch) }).catch(() => {});
+    }
+    el("engineQuickBtn").onclick = async () => {
+      const nextColab = !isColabSelected();
+      state.defaultEngine = nextColab ? "colab" : "instant";
+      localStorage.setItem("cloud_engine", state.defaultEngine);
+      setModel(nextColab ? "colab-auto" : "instant-glm");
+      await savePrefsCloud({ default_engine: state.defaultEngine });
+    };
+    el("exportChatBtn").onclick = () => {
+      if (!state.currentMessages.length) return;
+      const c = state.chats.find(x => x.id === state.currentChatId);
+      const md = `# ${c?.title || "Conversation Colab AI"}\n\n` + state.currentMessages.map(m => `## ${m.role === "user" ? "Utilisateur" : "Colab AI"}\n\n${m.content}\n`).join("\n---\n\n");
+      const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([md], { type: "text/markdown" })); a.download = "conversation-colab-ai.md"; a.click();
+    };
+
+    // Command Palette (Ctrl+K)
+    function openCmdK() {
+      el("cmdkModal").classList.add("open");
+      el("cmdkInput").value = "";
+      renderCmdK("");
+      el("cmdkInput").focus();
+    }
+    function renderCmdK(q) {
+      const box = el("cmdkList"); box.innerHTML = "";
+      const ql = q.toLowerCase().trim();
+      const items = [
+        { label: "Nouveau chat", tag: "Action", run: () => { switchView("chat"); el("newChatBtn").click(); } },
+        { label: "Ouvrir Projets · Agent IA", tag: "Vue", run: () => switchView("projects") },
+        { label: "Basculer sur Colab Libre (100 % Sans Filtre)", tag: "Modèle", run: () => setModel("colab-auto") },
+        { label: "Basculer sur Turbo GLM-4.7 (< 0.5 s)", tag: "Modèle", run: () => setModel("instant-glm") },
+        { label: "Ouvrir Mémoire persistante", tag: "Mémoire", run: () => el("openMemoryBtn").click() },
+        { label: "Réveiller le GPU Colab Pro maintenant", tag: "GPU", run: () => el("statusPill").click() },
+        ...state.chats.slice(0, 15).map(c => ({ label: c.title, tag: "Chat", run: () => { switchView("chat"); loadChatMessages(c.id); } })),
+        ...state.projects.slice(0, 10).map(p => ({ label: p.name, tag: "Projet", run: () => { switchView("projects"); loadProjectFiles(p.id); } })),
+      ].filter(it => !ql || it.label.toLowerCase().includes(ql) || it.tag.toLowerCase().includes(ql));
+      items.slice(0, 14).forEach(it => {
+        const b = document.createElement("button"); b.className = "cmdk-item";
+        b.innerHTML = `<span>${esc(it.label)}</span><span class="cmdk-tag">${esc(it.tag)}</span>`;
+        b.onclick = () => { el("cmdkModal").classList.remove("open"); it.run(); };
+        box.appendChild(b);
+      });
+    }
+    el("cmdkBtn").onclick = openCmdK;
+    el("cmdkInput").oninput = (e) => renderCmdK(e.target.value);
+    el("cmdkModal").onclick = (e) => { if (e.target === el("cmdkModal")) el("cmdkModal").classList.remove("open"); };
+    document.addEventListener("keydown", (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); openCmdK(); }
+      if (e.key === "Escape") { el("cmdkModal").classList.remove("open"); el("slashMenu").classList.remove("open"); }
+    });
+
+    // Drag-and-drop & Ctrl+V image paste on composer
+    const cBox = el("composerBox");
+    cBox.addEventListener("dragover", (e) => { e.preventDefault(); cBox.classList.add("dragover"); });
+    cBox.addEventListener("dragleave", () => cBox.classList.remove("dragover"));
+    cBox.addEventListener("drop", async (e) => { e.preventDefault(); cBox.classList.remove("dragover"); await handleFiles(e.dataTransfer?.files); });
+    el("chatInput").addEventListener("paste", async (e) => {
+      const imgs = [...(e.clipboardData?.items || [])].filter(it => it.type.startsWith("image/")).map(it => it.getAsFile()).filter(Boolean);
+      if (imgs.length) { e.preventDefault(); await handleFiles(imgs); }
+    });
+
     el("toggleSidebarBtn").onclick = () => el("sidebar").classList.toggle("collapsed");
     el("modelTriggerBtn").onclick = (e) => { e.stopPropagation(); el("modelPopover").classList.toggle("open"); };
     document.addEventListener("click", (e) => { if (!el("modelPopover").contains(e.target) && !el("modelTriggerBtn").contains(e.target)) el("modelPopover").classList.remove("open"); });
@@ -1506,16 +1803,27 @@
     el("searchToggleBtn").onclick = () => { const open = el("searchWrap").classList.toggle("open"); if (open) el("searchInput").focus(); else { state.searchQuery = ""; el("searchInput").value = ""; renderChatList(); } };
     el("searchInput").oninput = (e) => { state.searchQuery = e.target.value; renderChatList(); };
     el("personaSelect").value = state.persona;
-    el("personaSelect").onchange = (e) => { state.persona = e.target.value; localStorage.setItem("cloud_persona", state.persona); };
+    el("personaSelect").onchange = async (e) => { state.persona = e.target.value; localStorage.setItem("cloud_persona", state.persona); await savePrefsCloud({ persona: state.persona }); };
     el("thinkBtn").classList.toggle("active", state.think);
     el("webBtn").classList.toggle("active", state.web);
     el("thinkBtn").onclick = () => { state.think = !state.think; el("thinkBtn").classList.toggle("active", state.think); localStorage.setItem("cloud_think", String(state.think)); };
     el("webBtn").onclick = () => { state.web = !state.web; el("webBtn").classList.toggle("active", state.web); localStorage.setItem("cloud_web", String(state.web)); };
     el("attachBtn").onclick = () => el("chatFileInput").click();
-    el("chatFileInput").onchange = async (e) => { for (const f of e.target.files || []) state.attachments.push({ name: f.name, content: (await f.text()).slice(0, 120000) }); e.target.value = ""; renderAttachChips(); };
+    el("chatFileInput").onchange = async (e) => { await handleFiles(e.target.files); e.target.value = ""; };
     el("sendBtn").onclick = sendMessage;
     el("chatInput").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendMessage(); } });
-    el("chatInput").addEventListener("input", (e) => { e.target.style.height = "auto"; e.target.style.height = Math.min(e.target.scrollHeight, 180) + "px"; });
+    el("chatInput").addEventListener("input", (e) => {
+      e.target.style.height = "auto"; e.target.style.height = Math.min(e.target.scrollHeight, 180) + "px";
+      const val = e.target.value;
+      if (val.startsWith("/") && !val.includes(" ")) {
+        const m = SLASH_CMDS.filter(c => c.cmd.startsWith(val.toLowerCase()));
+        el("slashMenu").innerHTML = m.map(c => `<button class="slash-item" type="button"><strong>${c.cmd}</strong><small>${esc(c.desc)}</small></button>`).join("");
+        el("slashMenu").querySelectorAll(".slash-item").forEach((b, i) => b.onclick = () => { el("slashMenu").classList.remove("open"); el("chatInput").value = m[i].cmd + " "; el("chatInput").focus(); });
+        el("slashMenu").classList.toggle("open", m.length > 0);
+      } else {
+        el("slashMenu").classList.remove("open");
+      }
+    });
 
     let rec = null;
     el("micBtn").onclick = () => {
@@ -1531,13 +1839,31 @@
 
     el("openAdminBtn").onclick = openAdminPanel;
     el("closeAdminBtn").onclick = () => el("adminModal").classList.remove("open");
-    el("openSettingsBtn").onclick = () => { el("cfgCtx").value = String(state.numCtx); el("cfgTemp").value = state.temp; el("tempVal").textContent = state.temp; el("settingsModal").classList.add("open"); };
+    el("openSettingsBtn").onclick = () => {
+      el("cfgDefaultEngine").value = state.defaultEngine;
+      el("cfgAutoPrewake").checked = state.autoPrewake;
+      el("cfgCustomPrompt").value = state.customPrompt;
+      el("cfgCtx").value = String(state.numCtx);
+      el("cfgTemp").value = state.temp;
+      el("tempVal").textContent = state.temp;
+      el("settingsModal").classList.add("open");
+    };
     el("cfgTemp").oninput = (e) => (el("tempVal").textContent = e.target.value);
     el("closeSettingsBtn").onclick = () => el("settingsModal").classList.remove("open");
     el("sleepGpuBtn").onclick = async () => { await fetch("/api/shutdown", { method: "POST" }); el("settingsModal").classList.remove("open"); pollStatus(); };
     el("saveSettingsBtn").onclick = async () => {
-      state.numCtx = parseInt(el("cfgCtx").value || "0", 10); state.temp = parseFloat(el("cfgTemp").value);
-      localStorage.setItem("cloud_ctx", String(state.numCtx)); localStorage.setItem("cloud_temp", String(state.temp));
+      state.defaultEngine = el("cfgDefaultEngine").value;
+      state.autoPrewake = el("cfgAutoPrewake").checked;
+      state.customPrompt = el("cfgCustomPrompt").value.trim();
+      state.numCtx = parseInt(el("cfgCtx").value || "0", 10);
+      state.temp = parseFloat(el("cfgTemp").value);
+      localStorage.setItem("cloud_engine", state.defaultEngine);
+      localStorage.setItem("cloud_prewake", String(state.autoPrewake));
+      localStorage.setItem("cloud_custom_prompt", state.customPrompt);
+      localStorage.setItem("cloud_ctx", String(state.numCtx));
+      localStorage.setItem("cloud_temp", String(state.temp));
+      await savePrefsCloud({ default_engine: state.defaultEngine, persona: state.persona, custom_prompt: state.customPrompt, temperature: state.temp, auto_prewake: state.autoPrewake });
+      updateEngineQuickBtn();
       if (state.user?.role === "admin") {
         await fetch("/api/config", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ preferred_gpu: el("cfgGpu").value, idle_timeout_min: Number(el("cfgIdleMin").value || 5), preferred_ctx: state.numCtx }) });
       }
@@ -1547,6 +1873,7 @@
     async function bootAuthenticated() {
       el("activeModelShort").textContent = fmtModel(state.model);
       el("agentModelTag").textContent = fmtModel(state.model);
+      updateEngineQuickBtn();
       await Promise.all([pollStatus(), loadChats(), loadMemories()]);
     }
     (async () => {
