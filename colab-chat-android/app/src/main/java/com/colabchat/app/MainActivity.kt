@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.speech.RecognizerIntent
+import android.speech.tts.TextToSpeech
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -131,16 +132,16 @@ class MainActivity : ComponentActivity() {
 }
 
 private fun formatModelShort(name: String): String {
-    if (name == "auto" || name.isBlank()) return "Auto · Instantané"
-    if (name == "instant" || name == "instant-qwen") return "Instantané · Qwen 3.8 27B"
-    if (name == "instant-gpt") return "Instantané · GPT-OSS 120B"
-    if (name == "instant-glm") return "Instantané · GLM-4.7 Flash"
-    if (name == "instant-gemma") return "Instantané · Gemma 4 26B"
-    if (name == "instant-coder") return "Instantané · Qwen Coder 32B"
-    if (name == "colab-auto") return "Colab · Auto Sans Filtre"
-    if (name == "colab-fast" || name == "fast") return "Colab · Rapide 9B Sans Filtre"
-    if (name == "colab-chat" || name == "chat") return "Colab · Chat 27B Sans Filtre"
-    if (name == "colab-coder" || name == "coder" || name == "heavy") return "Colab · Code 30B Sans Filtre"
+    if (name == "auto" || name.isBlank()) return "Auto · Hybride"
+    if (name == "instant" || name == "instant-qwen") return "Turbo · Qwen 3.8 27B"
+    if (name == "instant-gpt") return "Turbo · GPT-OSS 120B"
+    if (name == "instant-glm") return "Turbo · GLM-4.7 Flash"
+    if (name == "instant-gemma") return "Turbo · Gemma 4 26B"
+    if (name == "instant-coder") return "Turbo · Qwen Coder 32B"
+    if (name == "colab-auto") return "Colab Libre · Sans Filtre"
+    if (name == "colab-fast" || name == "fast") return "Colab Libre · 8B-v2"
+    if (name == "colab-chat" || name == "chat") return "Colab Libre · 30B-A3B"
+    if (name == "colab-coder" || name == "coder" || name == "heavy") return "Colab Libre · Coder 30B"
     val clean = name.substringAfter("/")
     return clean.replace("-abliterated", "", ignoreCase = true)
         .replace(":", " ")
@@ -148,16 +149,16 @@ private fun formatModelShort(name: String): String {
 }
 
 private fun formatModelDesc(name: String): String = when (name) {
-    "auto" -> "Réponse < 1 s (0 CU) · bascule auto sur Colab si déjà actif"
-    "instant", "instant-qwen" -> "Cloudflare AI · Chat & Raisonnement · 128K ctx · < 1 s"
-    "instant-gpt" -> "Cloudflare AI · Modèle géant 120B · Raisonnement · < 1 s"
-    "instant-glm" -> "Cloudflare AI · Ultra rapide & économe · 128K ctx · < 1 s"
-    "instant-gemma" -> "Cloudflare AI · Google Gemma 4 MoE · 128K ctx · < 1 s"
-    "instant-coder" -> "Cloudflare AI · Spécialiste Code & Debug · < 1 s"
-    "colab-auto" -> "GPU Colab Pro · 100 % Sans Filtre · réveil auto (~30 s)"
-    "colab-fast", "fast" -> "GPU Colab Pro · Qwen 3.5 9B Abliterated · 128K ctx"
-    "colab-chat", "chat" -> "GPU Colab Pro · Qwen 3.8 27B Abliterated · 64K ctx"
+    "colab-auto" -> "GPU Colab Pro · 100 % open-weight sans filtre · réveil auto"
+    "colab-fast", "fast" -> "GPU Colab Pro · Qwen 3 8B-v2 Abliterated · ultra rapide"
+    "colab-chat", "chat" -> "GPU Colab Pro · Qwen 3 MoE 30B-A3B Abliterated · 70+ tok/s"
     "colab-coder", "coder", "heavy" -> "GPU Colab Pro · Qwen 3 Coder 30B Abliterated · 64K ctx"
+    "instant-glm" -> "Cloud Turbo · GLM-4.7 Flash · < 0.5 s · 0 CU · 128K ctx"
+    "instant", "instant-qwen" -> "Cloud Turbo · Qwen 3.8 27B · Raisonnement · 128K ctx"
+    "instant-gpt" -> "Cloud Turbo · GPT-OSS 120B · Raisonnement · 128K ctx"
+    "instant-gemma" -> "Cloud Turbo · Gemma 4 26B Vision · 128K ctx"
+    "instant-coder" -> "Cloud Turbo · Qwen Coder 32B · Spécialiste Code"
+    "auto" -> "Hybride · Colab Libre si actif, sinon Turbo (< 0.5 s)"
     else -> name
 }
 
@@ -202,8 +203,23 @@ fun ColabChatApp(
     var currentChatId by remember { mutableStateOf(chats.first().id) }
     var availableModels by remember {
         mutableStateOf(
-            listOf("auto", "instant-qwen", "instant-gpt", "instant-glm", "instant-gemma", "instant-coder", "colab-auto", "colab-fast", "colab-chat", "colab-coder")
+            listOf("colab-auto", "colab-fast", "colab-chat", "colab-coder", "instant-glm", "instant-qwen", "instant-gpt", "instant-gemma", "instant-coder", "auto")
         )
+    }
+    var speakingMsgId by remember { mutableStateOf<String?>(null) }
+    var ttsEngine by remember { mutableStateOf<TextToSpeech?>(null) }
+    DisposableEffect(context) {
+        var engine: TextToSpeech? = null
+        engine = TextToSpeech(context) { status ->
+            if (status == TextToSpeech.SUCCESS) {
+                engine?.language = Locale.FRENCH
+                ttsEngine = engine
+            }
+        }
+        onDispose {
+            engine?.stop()
+            engine?.shutdown()
+        }
     }
     var isConnected by remember { mutableStateOf<Boolean?>(null) }
     var serverStatus by remember { mutableStateOf<ServerStatus?>(null) }
@@ -212,8 +228,18 @@ fun ColabChatApp(
     var needsLogin by remember { mutableStateOf(settings.authToken.isBlank()) }
     var isSyncingChats by remember { mutableStateOf(false) }
 
-    // Visual top loading bar state (0 = hidden, -1 = indeterminate, 1..99 = exact %)
+    // Visual top loading bar & animated waiting stage state
     var liveWakePercent by remember { mutableIntStateOf(0) }
+    var liveWaitPhase by remember { mutableStateOf("connecting") }
+    var liveWaitLabel by remember { mutableStateOf("Connexion au cloud…") }
+    var liveWaitDetail by remember { mutableStateOf("") }
+    var liveWaitIsColab by remember { mutableStateOf(false) }
+    var liveWaitStartMs by remember { mutableLongStateOf(0L) }
+
+    // Memory & Agentic Projects mode
+    var memories by remember { mutableStateOf<List<MemoryItem>>(emptyList()) }
+    var showMemorySheet by remember { mutableStateOf(false) }
+    var showProjectsMode by remember { mutableStateOf(false) }
 
     // OTA GitHub Auto-Update state
     var pendingUpdate by remember { mutableStateOf<ReleaseUpdate?>(null) }
@@ -302,19 +328,33 @@ fun ColabChatApp(
         }
     }
 
-    fun loadCloudChats(s: AppSettings = settings) {
+    fun loadMemories(s: AppSettings = settings) {
         if (s.authToken.isBlank()) return
+        scope.launch {
+            OllamaClient.fetchMemories(s.colabUrl, s.authToken).onSuccess { memories = it }
+        }
+    }
+
+    fun loadCloudChats(s: AppSettings = settings) {
+        if (s.authToken.isBlank() || isStreaming) return
         scope.launch {
             isSyncingChats = true
             OllamaClient.fetchCloudChats(s.colabUrl, s.authToken).onSuccess { remote ->
-                if (remote.isNotEmpty()) {
-                    chats = remote
-                    currentChatId = remote.first().id
-                    loadCloudMessagesFor(remote.first().id, s)
-                } else {
-                    val fresh = ChatSession(messagesLoaded = true)
-                    chats = listOf(fresh)
-                    currentChatId = fresh.id
+                if (!isStreaming) {
+                    if (remote.isNotEmpty()) {
+                        val activeLocal = chats.find { it.id == currentChatId && it.messages.isNotEmpty() }
+                        if (activeLocal != null && remote.none { it.id == activeLocal.id }) {
+                            chats = listOf(activeLocal) + remote
+                        } else {
+                            chats = remote
+                            if (remote.none { it.id == currentChatId }) currentChatId = remote.first().id
+                            loadCloudMessagesFor(currentChatId, s)
+                        }
+                    } else if (chats.isEmpty()) {
+                        val fresh = ChatSession(messagesLoaded = true)
+                        chats = listOf(fresh)
+                        currentChatId = fresh.id
+                    }
                 }
             }
             isSyncingChats = false
@@ -365,6 +405,7 @@ fun ColabChatApp(
                 if (models.isNotEmpty()) availableModels = models
                 refreshStatus(s)
                 loadCloudChats(s)
+                loadMemories(s)
             }.onFailure { err ->
                 if (err.message == "AUTH_REQUIRED") needsLogin = true
                 else refreshStatus(s)
@@ -421,9 +462,9 @@ fun ColabChatApp(
         }
     }
 
-    fun updateCurrentMessages(transform: (List<ChatMessage>) -> List<ChatMessage>, newTitle: String? = null) {
+    fun updateChatMessages(targetChatId: String, transform: (List<ChatMessage>) -> List<ChatMessage>, newTitle: String? = null) {
         chats = chats.map { c ->
-            if (c.id == currentChat.id) {
+            if (c.id == targetChatId) {
                 c.copy(
                     title = newTitle ?: c.title,
                     updatedAt = System.currentTimeMillis(),
@@ -435,11 +476,17 @@ fun ColabChatApp(
         store.saveChats(chats)
     }
 
-    fun runStream(historyForApi: List<ChatMessage>, aiMsgId: String) {
+    fun runStream(targetChatId: String, historyForApi: List<ChatMessage>, aiMsgId: String, overrideModel: String? = null) {
+        val effModel = overrideModel ?: settings.model
         isStreaming = true
         streamingMsgId = aiMsgId
         activeThinkStartMs = null
         liveWakePercent = -1
+        liveWaitPhase = "connecting"
+        liveWaitLabel = if (effModel.startsWith("colab-")) "Connexion Colab Libre…" else "Connexion Turbo…"
+        liveWaitDetail = formatModelShort(effModel)
+        liveWaitIsColab = effModel.startsWith("colab-")
+        liveWaitStartMs = System.currentTimeMillis()
         val reqStart = System.currentTimeMillis()
         var thinkEnded = false
 
@@ -447,7 +494,7 @@ fun ColabChatApp(
             val result = OllamaClient.streamChat(
                 baseUrl = settings.colabUrl,
                 authToken = settings.authToken,
-                model = settings.model,
+                model = effModel,
                 systemPrompt = PersonaPrompts.resolve(settings.persona, settings.systemPrompt),
                 temperature = settings.temperature,
                 thinkEnabled = settings.thinkEnabled,
@@ -455,57 +502,62 @@ fun ColabChatApp(
                 numCtx = settings.numCtx,
                 history = historyForApi,
                 onCallCreated = { activeCall = it },
-                onProgress = { phase, _, pct ->
-                    scope.launch {
-                        liveWakePercent = if (phase == "ready") 0 else if (pct in 1..99) pct else -1
-                    }
+                onProgress = { phase, lbl, det, pct, isCol ->
+                    liveWaitPhase = phase
+                    liveWaitLabel = lbl
+                    liveWaitDetail = det
+                    liveWaitIsColab = isCol
+                    liveWakePercent = if (pct in 1..99) pct else -1
+                },
+                onMemorySaved = { fact ->
+                    Toast.makeText(context, "Mémoire enregistrée : $fact", Toast.LENGTH_SHORT).show()
+                    loadMemories(settings)
                 },
                 onSources = { srcs ->
-                    scope.launch {
-                        updateCurrentMessages({ msgs -> msgs.map { m -> if (m.id == aiMsgId) m.copy(sources = srcs) else m } })
-                    }
+                    updateChatMessages(targetChatId, { msgs -> msgs.map { m -> if (m.id == aiMsgId) m.copy(sources = srcs) else m } })
                 },
                 onDelta = { thinkDelta, contentDelta, meta ->
-                    scope.launch {
-                        if (thinkDelta.isNotEmpty() || contentDelta.isNotEmpty()) liveWakePercent = 0
-                        var finishedThinkSec: String? = null
-                        if (thinkDelta.isNotEmpty() && activeThinkStartMs == null && !thinkEnded) {
-                            activeThinkStartMs = System.currentTimeMillis()
-                        }
-                        if (contentDelta.isNotEmpty() && activeThinkStartMs != null && !thinkEnded) {
-                            thinkEnded = true
-                            finishedThinkSec = String.format("%.1f", (System.currentTimeMillis() - activeThinkStartMs!!) / 1000.0)
-                            activeThinkStartMs = null
-                        }
-                        val fullMeta = meta?.let {
-                            val totalSec = String.format("%.1f s", (System.currentTimeMillis() - reqStart) / 1000.0)
-                            "$it · $totalSec"
-                        }
-                        updateCurrentMessages({ msgs ->
-                            msgs.map { m ->
-                                if (m.id == aiMsgId) {
-                                    m.copy(
-                                        thinking = m.thinking + thinkDelta,
-                                        content = m.content + contentDelta,
-                                        thinkSeconds = finishedThinkSec ?: m.thinkSeconds,
-                                        meta = fullMeta ?: m.meta
-                                    )
-                                } else m
-                            }
-                        })
+                    if (thinkDelta.isNotEmpty() || contentDelta.isNotEmpty()) liveWakePercent = 0
+                    var finishedThinkSec: String? = null
+                    if (thinkDelta.isNotEmpty() && activeThinkStartMs == null && !thinkEnded) {
+                        activeThinkStartMs = System.currentTimeMillis()
                     }
+                    if (contentDelta.isNotEmpty() && activeThinkStartMs != null && !thinkEnded) {
+                        thinkEnded = true
+                        finishedThinkSec = String.format("%.1f", (System.currentTimeMillis() - activeThinkStartMs!!) / 1000.0)
+                        activeThinkStartMs = null
+                    }
+                    val fullMeta = meta?.let {
+                        val totalSec = String.format("%.1f s", (System.currentTimeMillis() - reqStart) / 1000.0)
+                        "$it · $totalSec"
+                    }
+                    updateChatMessages(targetChatId, { msgs ->
+                        msgs.map { m ->
+                            if (m.id == aiMsgId) {
+                                m.copy(
+                                    thinking = m.thinking + thinkDelta,
+                                    content = m.content + contentDelta,
+                                    thinkSeconds = finishedThinkSec ?: m.thinkSeconds,
+                                    meta = fullMeta ?: m.meta
+                                )
+                            } else m
+                        }
+                    })
                 }
             )
             if (activeThinkStartMs != null) {
                 val sec = String.format("%.1f", (System.currentTimeMillis() - activeThinkStartMs!!) / 1000.0)
                 activeThinkStartMs = null
-                updateCurrentMessages({ msgs ->
+                updateChatMessages(targetChatId, { msgs ->
                     msgs.map { m -> if (m.id == aiMsgId && m.thinkSeconds.isBlank()) m.copy(thinkSeconds = sec) else m }
                 })
             }
             result.onFailure { err ->
-                if (err.message?.contains("Canceled", ignoreCase = true) != true) {
-                    updateCurrentMessages({ msgs ->
+                if (err.message == "AUTH_REQUIRED") {
+                    needsLogin = true
+                    Toast.makeText(context, "Session expirée — reconnectez-vous.", Toast.LENGTH_LONG).show()
+                } else if (err.message?.contains("Canceled", ignoreCase = true) != true) {
+                    updateChatMessages(targetChatId, { msgs ->
                         msgs.map { m ->
                             if (m.id == aiMsgId && m.content.isBlank()) {
                                 m.copy(content = "Erreur : ${err.message}")
@@ -518,8 +570,7 @@ fun ColabChatApp(
             streamingMsgId = null
             activeCall = null
             liveWakePercent = 0
-            // Push synced chat to Cloud D1 so PC & phone match instantly!
-            val latestChat = chats.find { it.id == currentChat.id }
+            val latestChat = chats.find { it.id == targetChatId }
             if (latestChat != null) {
                 OllamaClient.syncChatToCloud(settings.colabUrl, settings.authToken, latestChat)
             }
@@ -550,6 +601,7 @@ fun ColabChatApp(
         } else baseText
 
         if (overrideText == null) inputText = ""
+        val targetChatId = currentChat.id
         val isFirst = currentChat.messages.isEmpty()
         val title = if (isFirst) text.take(36) + if (text.length > 36) "…" else "" else null
 
@@ -557,17 +609,21 @@ fun ColabChatApp(
         val aiMsg = ChatMessage(role = "assistant", content = "")
         val historyForApi = currentChat.messages + userMsg
 
-        updateCurrentMessages({ it + userMsg + aiMsg }, title)
-        scope.launch { listState.animateScrollToItem(historyForApi.size) }
-        runStream(historyForApi, aiMsg.id)
+        updateChatMessages(targetChatId, { it + userMsg + aiMsg }, title)
+        scope.launch {
+            chats.find { it.id == targetChatId }?.let { OllamaClient.syncChatToCloud(settings.colabUrl, settings.authToken, it) }
+            listState.animateScrollToItem(historyForApi.size)
+        }
+        runStream(targetChatId, historyForApi, aiMsg.id)
     }
 
-    fun regenerateAt(index: Int) {
+    fun regenerateAt(index: Int, overrideModel: String? = null) {
         if (isStreaming) return
+        val targetChatId = currentChat.id
         val historyForApi = currentChat.messages.take(index)
         val aiMsg = ChatMessage(role = "assistant", content = "")
-        updateCurrentMessages({ historyForApi + aiMsg })
-        runStream(historyForApi, aiMsg.id)
+        updateChatMessages(targetChatId, { historyForApi + aiMsg })
+        runStream(targetChatId, historyForApi, aiMsg.id, overrideModel)
     }
 
     // Native Dark Login Screen (Google Sign-In + Email/Password)
@@ -624,6 +680,7 @@ fun ColabChatApp(
                         Row(
                             modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable {
                                 if (isStreaming) activeCall?.cancel()
+                                showProjectsMode = false
                                 val fresh = ChatSession(messagesLoaded = true)
                                 chats = listOf(fresh) + chats
                                 currentChatId = fresh.id
@@ -635,6 +692,36 @@ fun ColabChatApp(
                         ) {
                             Icon(Icons.Default.Edit, contentDescription = null, tint = TextMain, modifier = Modifier.size(18.dp))
                             Text("Nouveau chat", color = TextMain, fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable {
+                                showProjectsMode = true
+                                scope.launch { drawerState.close() }
+                            }.padding(horizontal = 10.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(Icons.Default.Code, contentDescription = null, tint = OnlineGreen, modifier = Modifier.size(18.dp))
+                            Text("Projets · Agent IA", color = TextMain, fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable {
+                                loadMemories(settings)
+                                showMemorySheet = true
+                                scope.launch { drawerState.close() }
+                            }.padding(horizontal = 10.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Icon(Icons.Default.Psychology, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(18.dp))
+                                Text("Mémoire persistante", color = TextSecondary, fontSize = 14.sp)
+                            }
+                            if (memories.isNotEmpty()) {
+                                Text("${memories.size}", color = OnlineGreen, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
                         }
 
                         Spacer(Modifier.height(6.dp))
@@ -840,8 +927,17 @@ fun ColabChatApp(
                                 }
                             },
                             actions = {
+                                IconButton(onClick = { showProjectsMode = !showProjectsMode }) {
+                                    Icon(
+                                        if (showProjectsMode) Icons.Default.ChatBubbleOutline else Icons.Default.Code,
+                                        contentDescription = "Projets Agent IA",
+                                        tint = if (showProjectsMode) OnlineGreen else TextSecondary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
                                 IconButton(onClick = {
                                     if (isStreaming) activeCall?.cancel()
+                                    showProjectsMode = false
                                     val fresh = ChatSession(messagesLoaded = true)
                                     chats = listOf(fresh) + chats
                                     currentChatId = fresh.id
@@ -874,7 +970,14 @@ fun ColabChatApp(
                 }
             ) { padding ->
                 Box(modifier = Modifier.fillMaxSize().padding(padding).imePadding()) {
-                    Column(modifier = Modifier.fillMaxSize()) {
+                    if (showProjectsMode) {
+                        ProjectsWorkspaceScreen(
+                            baseUrl = settings.colabUrl,
+                            authToken = settings.authToken,
+                            activeModel = settings.model,
+                            onBackToChat = { showProjectsMode = false }
+                        )
+                    } else Column(modifier = Modifier.fillMaxSize()) {
                         if (isConnected == false) {
                             Row(
                                 modifier = Modifier
@@ -917,8 +1020,26 @@ fun ColabChatApp(
                                             isThinkingNow = isActivelyThinking,
                                             isStreamingNow = isActivelyStreaming,
                                             liveThinkSec = liveThinkSec,
+                                            waitPhase = liveWaitPhase,
+                                            waitLabel = liveWaitLabel,
+                                            waitDetail = liveWaitDetail,
+                                            waitPercent = liveWakePercent,
+                                            waitIsColab = liveWaitIsColab,
+                                            waitStartMs = liveWaitStartMs,
                                             onEditUser = { editMsgTarget = idx to msg },
-                                            onRegenerate = { regenerateAt(idx) }
+                                            onRegenerate = { regenerateAt(idx) },
+                                            onRetryColab = { regenerateAt(idx, "colab-auto") },
+                                            isSpeaking = speakingMsgId == msg.id,
+                                            onToggleSpeak = {
+                                                if (speakingMsgId == msg.id) {
+                                                    ttsEngine?.stop()
+                                                    speakingMsgId = null
+                                                } else {
+                                                    val clean = msg.content.replace(Regex("```[\\s\\S]*?```"), " bloc de code ").replace(Regex("[#*_`]"), "")
+                                                    ttsEngine?.speak(clean, TextToSpeech.QUEUE_FLUSH, null, msg.id)
+                                                    speakingMsgId = msg.id
+                                                }
+                                            }
                                         )
                                     }
                                 }
@@ -976,6 +1097,20 @@ fun ColabChatApp(
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     IconButton(onClick = { filePicker.launch(arrayOf("*/*")) }, modifier = Modifier.size(32.dp)) {
                                         Icon(Icons.Default.Add, contentDescription = "Joindre un fichier", tint = TextSecondary, modifier = Modifier.size(20.dp))
+                                    }
+                                    val isColabNow = settings.model.startsWith("colab-")
+                                    ComposerPill(
+                                        label = if (isColabNow) "Libre" else "Turbo",
+                                        icon = if (isColabNow) Icons.Default.LockOpen else Icons.Default.Bolt,
+                                        active = isColabNow
+                                    ) {
+                                        val nextModel = if (isColabNow) "instant-glm" else "colab-auto"
+                                        val nextEngine = if (isColabNow) "instant" else "colab"
+                                        settings = settings.copy(model = nextModel)
+                                        store.saveSettings(settings)
+                                        scope.launch {
+                                            OllamaClient.savePrefs(settings.colabUrl, settings.authToken, nextEngine, settings.persona, settings.systemPrompt, settings.temperature, settings.autoPrewake)
+                                        }
                                     }
                                     ComposerPill(label = "Raisonner", icon = Icons.Default.Lightbulb, active = settings.thinkEnabled) {
                                         settings = settings.copy(thinkEnabled = !settings.thinkEnabled)
@@ -1130,6 +1265,8 @@ fun ColabChatApp(
                 store.saveSettings(updated)
                 showSettingsSheet = false
                 scope.launch {
+                    val eng = if (updated.model.startsWith("colab-")) "colab" else if (updated.model.startsWith("instant")) "instant" else "hybrid"
+                    OllamaClient.savePrefs(updated.colabUrl, updated.authToken, eng, updated.persona, updated.systemPrompt, updated.temperature, updated.autoPrewake)
                     if (serverStatus?.isAdmin == true) OllamaClient.updateIdleMinutes(updated.colabUrl, updated.authToken, updated.idleMinutes)
                     refreshConnection(updated)
                 }
@@ -1177,14 +1314,32 @@ fun ColabChatApp(
                             val newUser = ChatMessage(role = "user", content = updated)
                             val newAi = ChatMessage(role = "assistant", content = "")
                             val apiHist = prefix + newUser
-                            updateCurrentMessages({ apiHist + newAi })
-                            runStream(apiHist, newAi.id)
+                            val targetChatId = currentChat.id
+                            updateChatMessages(targetChatId, { apiHist + newAi })
+                            runStream(targetChatId, apiHist, newAi.id)
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = BgSidebar)
                 ) { Text("Envoyer") }
             },
             dismissButton = { TextButton(onClick = { editMsgTarget = null }) { Text("Annuler", color = TextSecondary) } }
+        )
+    }
+
+    if (showMemorySheet) {
+        MemoryBottomSheet(
+            memories = memories,
+            onAdd = { fact ->
+                scope.launch {
+                    OllamaClient.addMemory(settings.colabUrl, settings.authToken, fact).onSuccess { loadMemories(settings) }
+                }
+            },
+            onDelete = { id ->
+                scope.launch {
+                    OllamaClient.deleteMemory(settings.colabUrl, settings.authToken, id).onSuccess { loadMemories(settings) }
+                }
+            },
+            onDismiss = { showMemorySheet = false }
         )
     }
 
@@ -1370,8 +1525,17 @@ fun MessageRow(
     isThinkingNow: Boolean,
     isStreamingNow: Boolean,
     liveThinkSec: String,
+    waitPhase: String = "connecting",
+    waitLabel: String = "Connexion…",
+    waitDetail: String = "",
+    waitPercent: Int = 0,
+    waitIsColab: Boolean = false,
+    waitStartMs: Long = 0L,
     onEditUser: () -> Unit,
-    onRegenerate: () -> Unit
+    onRegenerate: () -> Unit,
+    onRetryColab: () -> Unit = {},
+    isSpeaking: Boolean = false,
+    onToggleSpeak: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -1433,21 +1597,44 @@ fun MessageRow(
         }
 
         if (msg.content.isNotBlank()) {
-            MarkdownMessageBody(msg.content)
+            MarkdownMessageBody(if (isStreamingNow) msg.content + " ▍" else msg.content)
+            if (!isStreamingNow && msg.content.startsWith("Erreur :")) {
+                OutlinedButton(
+                    onClick = onRegenerate,
+                    shape = RoundedCornerShape(999.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp)
+                ) {
+                    Icon(Icons.Default.Refresh, contentDescription = null, tint = TextMain, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Réessayer", color = TextMain, fontSize = 12.5.sp)
+                }
+            }
         } else if (isStreamingNow && !isThinkingNow) {
-            Text(msg.meta.ifBlank { "…" }, color = TextMuted, fontSize = if (msg.meta.isNotBlank()) 13.sp else 18.sp)
+            AnimatedWaitingCard(
+                phase = waitPhase,
+                label = waitLabel,
+                detail = waitDetail,
+                percent = waitPercent,
+                isColab = waitIsColab,
+                startTimeMs = if (waitStartMs > 0L) waitStartMs else System.currentTimeMillis()
+            )
         }
 
         if (!isStreamingNow && msg.content.isNotBlank()) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.padding(top = 2.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(top = 2.dp)) {
                 Icon(Icons.Default.ContentCopy, contentDescription = "Copier", tint = TextMuted, modifier = Modifier.size(16.dp).clickable {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                     cm.setPrimaryClip(ClipData.newPlainText("Réponse", msg.content))
                     Toast.makeText(context, "Copié", Toast.LENGTH_SHORT).show()
                 })
+                Icon(if (isSpeaking) Icons.Default.Stop else Icons.Default.VolumeUp, contentDescription = "Lire", tint = if (isSpeaking) OnlineGreen else TextMuted, modifier = Modifier.size(17.dp).clickable { onToggleSpeak() })
                 Icon(Icons.Default.Refresh, contentDescription = "Régénérer", tint = TextMuted, modifier = Modifier.size(17.dp).clickable { onRegenerate() })
-                if (msg.meta.isNotBlank()) Text(msg.meta, fontSize = 11.5.sp, color = TextMuted)
+                Icon(Icons.Default.LockOpen, contentDescription = "Relancer sur Colab Libre", tint = TextMuted, modifier = Modifier.size(16.dp).clickable {
+                    Toast.makeText(context, "Relance sur Colab Libre (sans filtre)…", Toast.LENGTH_SHORT).show()
+                    onRetryColab()
+                })
+                if (msg.meta.isNotBlank()) Text(msg.meta, fontSize = 11.5.sp, color = TextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -1552,6 +1739,7 @@ fun SettingsBottomSheet(
     var system by remember { mutableStateOf(settings.systemPrompt) }
     var temp by remember { mutableFloatStateOf(settings.temperature) }
     var idleStr by remember { mutableStateOf(settings.idleMinutes.toString()) }
+    var autoPrewake by remember { mutableStateOf(settings.autoPrewake) }
     var repo by remember { mutableStateOf(settings.githubRepo) }
 
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = BgSheet) {
@@ -1568,6 +1756,10 @@ fun SettingsBottomSheet(
                 Slider(value = temp, onValueChange = { temp = it }, valueRange = 0f..1.5f)
             }
             OutlinedTextField(value = idleStr, onValueChange = { idleStr = it.filter { ch -> ch.isDigit() } }, label = { Text("Arrêt auto GPU (minutes)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("Pré-réveil Colab à l'ouverture", color = TextSecondary, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                Switch(checked = autoPrewake, onCheckedChange = { autoPrewake = it })
+            }
 
             HorizontalDivider(color = BorderSubtle, modifier = Modifier.padding(vertical = 2.dp))
             Text("Mises à jour 1-clic (GitHub Releases)", color = TextSecondary, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
@@ -1590,6 +1782,7 @@ fun SettingsBottomSheet(
                                 model = model.trim().ifBlank { settings.model },
                                 systemPrompt = system.trim(),
                                 temperature = temp,
+                                autoPrewake = autoPrewake,
                                 idleMinutes = idleStr.toIntOrNull()?.coerceIn(0, 120) ?: 5,
                                 githubRepo = repo.trim().ifBlank { BuildConfig.GITHUB_REPO }
                             )

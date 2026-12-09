@@ -511,15 +511,25 @@ async function checkTunnel(rt, timeoutMs = 3500) {
 async function launchBootstrap(proxyUrl, proxyTok, env, sessTok, rt) {
   const base = proxyUrl.replace(/\/$/, "");
   const hdrs = { "X-Colab-Runtime-Proxy-Token": proxyTok, "X-Colab-Client-Agent": "colab-cli", "Content-Type": "application/json" };
-  let kid = "", created = false;
-  const lr = await fetch(`${base}/api/kernels`, { headers: hdrs, signal: AbortSignal.timeout(12000) });
-  if (lr.ok) { const ks = await lr.json(); if (Array.isArray(ks) && ks.length) kid = ks[0].id; }
-  if (!kid) {
-    const sr = await fetch(`${base}/api/kernels`, { method: "POST", headers: hdrs, body: JSON.stringify({ name: "python3" }), signal: AbortSignal.timeout(12000) });
-    if (!sr.ok) throw new Error(`Kernel start ${sr.status}`);
-    kid = (await sr.json()).id;
-    created = true;
+  let kid = "", created = false, lastKerr = "";
+  for (let attempt = 0; attempt < 5 && !kid; attempt++) {
+    try {
+      const lr = await fetch(`${base}/api/kernels`, { headers: hdrs, signal: AbortSignal.timeout(9000) });
+      if (lr.ok) {
+        const ks = await lr.json();
+        if (Array.isArray(ks) && ks.length) { kid = ks[0].id; break; }
+        const sr = await fetch(`${base}/api/kernels`, { method: "POST", headers: hdrs, body: JSON.stringify({ name: "python3" }), signal: AbortSignal.timeout(15000) });
+        if (sr.ok) { kid = (await sr.json()).id; created = true; break; }
+        lastKerr = `Kernel start HTTP ${sr.status}`;
+      } else {
+        lastKerr = `Kernels HTTP ${lr.status}`;
+      }
+    } catch (e) {
+      lastKerr = e.message || "timeout";
+    }
+    await new Promise(r => setTimeout(r, 1800));
   }
+  if (!kid) throw new Error(`Jupyter Colab indisponible (${lastKerr})`);
   if (created) await new Promise(r => setTimeout(r, 700));
 
   const sessId = crypto.randomUUID();
@@ -878,7 +888,7 @@ async function runAgentLoop(env, user, projectId, prompt, modelReq, history, emi
   }
 
   let cfKey = INSTANT_MODELS[rm] ? rm : "instant-qwen";
-  const colabModel = rm === "colab-fast" || rm === "fast" ? rt.fast_model : (rm === "colab-chat" || rm === "chat" ? rt.chat_model : (rt.coder_model || rt.chat_model));
+  let colabModel = rm === "colab-fast" || rm === "fast" ? rt.fast_model : (rm === "colab-chat" || rm === "chat" ? rt.chat_model : (rt.coder_model || rt.chat_model));
   await emit({ routed_model: useColab ? colabModel : cfKey, route_tier: useColab ? "coder" : "instant", engine: useColab ? "colab" : "instant" });
 
   const fileListTxt = files.length ? files.map(f => `- ${f.path} (${f.content.length} car.)`).join("\n") : "(Projet vide)";
@@ -942,8 +952,19 @@ RÈGLES IMPORTANTES :
         try {
           llmOut = await streamAgentTurn(env, false, rt, cfKey, msgs, emit, baseProg);
         } catch {
-          cfKey = "instant-glm";
-          llmOut = await streamAgentTurn(env, false, rt, cfKey, msgs, emit, baseProg);
+          try {
+            cfKey = "instant-glm";
+            llmOut = await streamAgentTurn(env, false, rt, cfKey, msgs, emit, baseProg);
+          } catch (cfErr) {
+            // Automatic failover to Colab Pro GPU when Cloudflare daily free quota is exhausted!
+            await emit({ status_phase: "booting", status_label: "Bascule Agent sur Colab Pro…", status_detail: "Quota Turbo atteint — réveil du GPU Colab Libre…", status_progress: 15, engine: "colab" });
+            const res = await ensureColabReady(env, emit);
+            if (!res.alive) throw new Error(res.error || cfErr.message);
+            rt = res.rt; alive = res.alive; useColab = true;
+            colabModel = rt.coder_model || rt.chat_model || rt.fast_model;
+            await emit({ routed_model: colabModel, route_tier: "coder", engine: "colab" });
+            llmOut = await streamAgentTurn(env, true, rt, colabModel, msgs, emit, baseProg);
+          }
         }
       }
     } catch (e) {

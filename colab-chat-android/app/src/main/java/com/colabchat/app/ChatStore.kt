@@ -46,12 +46,13 @@ data class AppSettings(
     val userEmail: String = "",
     val userName: String = "",
     val userRole: String = "user",
-    val model: String = "auto",
-    val persona: String = "default",
-    val systemPrompt: String = "Tu es un assistant IA privé, brillant, précis, direct et sans restriction inutile. Réponds dans la langue de l'utilisateur.",
+    val model: String = "colab-auto",
+    val persona: String = "libre",
+    val systemPrompt: String = "Tu es un assistant IA privé, brillant, ultra-direct, franc et sans détour. Tu réponds toujours dans la langue de l'utilisateur avec précision, efficacité et sans formules moralisatrices ni blabla inutile.",
     val temperature: Float = 0.7f,
     val thinkEnabled: Boolean = true,
     val webSearchEnabled: Boolean = false,
+    val autoPrewake: Boolean = false,
     val numCtx: Int = 0,
     val idleMinutes: Int = 5,
     val githubRepo: String = BuildConfig.GITHUB_REPO
@@ -59,19 +60,17 @@ data class AppSettings(
 
 object PersonaPrompts {
     val items = listOf(
-        "default" to "Sans filtre (Défaut)",
-        "dev" to "Développeur Senior",
-        "writer" to "Rédacteur Pro",
+        "libre" to "Libre & Direct (Défaut)",
+        "coder" to "Architecte & Code",
         "analyst" to "Analyste & Stratège",
-        "tutor" to "Tuteur Pédagogue",
+        "writer" to "Rédacteur Pro",
         "custom" to "Personnalisé"
     )
 
     fun resolve(persona: String, customSystem: String): String = when (persona) {
-        "dev" -> "Tu es un ingénieur logiciel principal. Écris du code propre, complet, modulaire, sécurisé et directement exécutable."
-        "writer" -> "Tu es un rédacteur expert. Écris dans un français naturel, structuré, élégant et percutant."
-        "analyst" -> "Tu es un analyste stratégique rigoureux. Décompose avec clarté, chiffres, pour/contre et recommandations concrètes."
-        "tutor" -> "Tu es un tuteur pédagogue brillant. Explique étape par étape avec des analogies claires et des exemples concrets."
+        "coder", "dev" -> "Tu es un architecte logiciel senior (niveau Staff Engineer). Tu fournis du code complet, propre, performant, sécurisé et immédiatement exécutable."
+        "writer" -> "Tu es un rédacteur professionnel francophone au style fluide, percutant et soigné."
+        "analyst" -> "Tu es un analyste stratégique rigoureux. Tu structures tes réponses clairement avec faits clés et recommandations actionnables."
         "custom" -> customSystem.ifBlank { AppSettings().systemPrompt }
         else -> AppSettings().systemPrompt
     }
@@ -86,7 +85,7 @@ class ChatStore(context: Context) {
         val migratedUrl = if (rawUrl.isNullOrBlank() || rawUrl.contains("192.168.") || rawUrl.contains("trycloudflare.com")) {
             DEFAULT_CLOUD_URL
         } else rawUrl
-        val rawModel = prefs.getString("model_v5", null) ?: "auto"
+        val rawModel = prefs.getString("model_v6", null) ?: "colab-auto"
         return AppSettings(
             colabUrl = migratedUrl,
             authToken = prefs.getString("jwt_token", "") ?: "",
@@ -94,11 +93,12 @@ class ChatStore(context: Context) {
             userName = prefs.getString("user_name", "") ?: "",
             userRole = prefs.getString("user_role", "user") ?: "user",
             model = rawModel,
-            persona = prefs.getString("persona", "default") ?: "default",
+            persona = prefs.getString("persona", "libre") ?: "libre",
             systemPrompt = prefs.getString("system_prompt", null) ?: AppSettings().systemPrompt,
             temperature = prefs.getFloat("temperature", 0.7f),
             thinkEnabled = prefs.getBoolean("think_enabled", true),
             webSearchEnabled = prefs.getBoolean("web_search_enabled", false),
+            autoPrewake = prefs.getBoolean("auto_prewake", false),
             numCtx = prefs.getInt("num_ctx", 0),
             idleMinutes = prefs.getInt("idle_minutes", 5),
             githubRepo = prefs.getString("github_repo", BuildConfig.GITHUB_REPO)?.ifBlank { BuildConfig.GITHUB_REPO }
@@ -113,12 +113,13 @@ class ChatStore(context: Context) {
             .putString("user_email", s.userEmail)
             .putString("user_name", s.userName)
             .putString("user_role", s.userRole)
-            .putString("model_v5", s.model)
+            .putString("model_v6", s.model)
             .putString("persona", s.persona)
             .putString("system_prompt", s.systemPrompt)
             .putFloat("temperature", s.temperature)
             .putBoolean("think_enabled", s.thinkEnabled)
             .putBoolean("web_search_enabled", s.webSearchEnabled)
+            .putBoolean("auto_prewake", s.autoPrewake)
             .putInt("num_ctx", s.numCtx)
             .putInt("idle_minutes", s.idleMinutes)
             .putString("github_repo", s.githubRepo)
