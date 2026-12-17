@@ -263,7 +263,7 @@ def start_cloudflared():
     time.sleep(0.3)
     log_path = "/tmp/cf_auto.log"
     cf_proc = subprocess.Popen(
-        ["cloudflared", "tunnel", "--no-autoupdate", "--url", "http://127.0.0.1:11435"],
+        ["cloudflared", "tunnel", "--url", "http://127.0.0.1:11435"],
         stdout=open(log_path, "w"),
         stderr=subprocess.STDOUT,
     )
@@ -401,6 +401,17 @@ try:
 except Exception as e:
     log(f"Prewarm warn: {e}")
 
+def check_tunnel_reachable(url):
+    if not url:
+        return False
+    try:
+        req = urllib.request.Request(f"{url}/api/vm-stats", headers={"Authorization": f"Bearer {AUTH_TOKEN}", "User-Agent": UA})
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            return resp.status == 200
+    except Exception:
+        return False
+
+
 if not state["tunnel_url"]:
     set_boot_stage("connecting", "Connexion sécurisée…", "Ouverture du lien chiffré vers le serveur…", 94)
     tun_thread.join(timeout=25)
@@ -408,6 +419,23 @@ if not state["tunnel_url"]:
     boot_stage["active"] = False
     heartbeat("error", "Échec connexion sécurisée", "Le tunnel Cloudflare n'a pas répondu.", 0)
     sys.exit(1)
+
+# Wait until trycloudflare.com DNS & edge routing actually returns HTTP 200 before declaring ready!
+set_boot_stage("connecting", "Vérification de la connexion…", "Test du tunnel HTTPS sécurisé…", 96)
+tun_ok = False
+for i in range(18):
+    if check_tunnel_reachable(state["tunnel_url"]):
+        tun_ok = True
+        break
+    time.sleep(1.5)
+if not tun_ok:
+    log("Tunnel initial probe failed; restarting cloudflared once...")
+    new_u = start_cloudflared()
+    for i in range(15):
+        if check_tunnel_reachable(state["tunnel_url"]):
+            tun_ok = True
+            break
+        time.sleep(1.5)
 
 boot_stage["active"] = False
 _, vu, vt, _ = gpu_stats()
@@ -446,17 +474,6 @@ def pull_puissant_bg():
 
 
 threading.Thread(target=pull_puissant_bg, daemon=True).start()
-
-
-def check_tunnel_reachable(url):
-    if not url:
-        return False
-    try:
-        req = urllib.request.Request(f"{url}/api/vm-stats", headers={"Authorization": f"Bearer {AUTH_TOKEN}", "User-Agent": UA})
-        with urllib.request.urlopen(req, timeout=6) as resp:
-            return resp.status == 200
-    except Exception:
-        return False
 
 
 # 3) Keep daemon alive + Auto-heal cloudflared/Ollama + Idle auto-shutdown watchdog

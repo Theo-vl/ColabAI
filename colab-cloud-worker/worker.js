@@ -386,18 +386,31 @@ async function refreshCcu(env) {
   } catch {}
 }
 
-async function checkTunnel(rt, timeoutMs = 3000) {
+async function checkTunnel(rt, timeoutMs = 4500) {
   if (!rt?.tunnel_url) return null;
-  try {
-    const t0 = Date.now();
-    const r = await fetch(`${rt.tunnel_url}/api/vm-stats`, {
-      headers: rt.session_token ? { Authorization: `Bearer ${rt.session_token}` } : {},
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    if (!r.ok) return null;
-    return { ...(await r.json()), latency_ms: Date.now() - t0 };
-  } catch { return null; }
+  let lastErr = "";
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const t0 = Date.now();
+      const r = await fetch(`${rt.tunnel_url}/api/vm-stats`, {
+        headers: {
+          "User-Agent": "AISC-Worker/4.0",
+          ...(rt.session_token ? { Authorization: `Bearer ${rt.session_token}` } : {}),
+        },
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (r.ok) return { ...(await r.json()), latency_ms: Date.now() - t0 };
+      lastErr = `HTTP ${r.status}`;
+    } catch (e) {
+      lastErr = String(e?.message || e || "err").slice(0, 60);
+    }
+    if (attempt === 0) await new Promise(res => setTimeout(res, 700));
+  }
+  console.log("checkTunnel failed:", rt.tunnel_url, lastErr);
+  return { _failed: true, _err: lastErr };
 }
+
+function isTunnelAlive(res) { return Boolean(res && !res._failed); }
 
 async function launchBootstrap(proxyUrl, proxyTok, env, sessTok, rt) {
   const base = proxyUrl.replace(/\/$/, "");
@@ -496,7 +509,8 @@ async function launchBootstrap(proxyUrl, proxyTok, env, sessTok, rt) {
 
 async function wakeColab(env, force = false) {
   const rt = await getRt(env);
-  const alive = await checkTunnel(rt, 2500);
+  const probe = await checkTunnel(rt, 3500);
+  const alive = isTunnelAlive(probe) ? probe : null;
   if (alive) {
     await setRt(env, {
       phase: "ready",
@@ -560,7 +574,8 @@ async function wakeColab(env, force = false) {
 
 async function ensureColabReady(env, emit) {
   let rt = await getRt(env);
-  let alive = (rt.phase === "ready" && rt.tunnel_url) ? await checkTunnel(rt, 2200) : null;
+  const p0 = (rt.phase === "ready" && rt.tunnel_url) ? await checkTunnel(rt, 3500) : null;
+  let alive = isTunnelAlive(p0) ? p0 : null;
   if (alive) return { rt, alive };
   const w = await wakeColab(env);
   if (!w.ok) return { rt, alive: null, error: w.error };
@@ -573,7 +588,10 @@ async function ensureColabReady(env, emit) {
       lastSig = sig;
       await emit({ status_phase: rt.phase, status_label: rt.phase_label, status_detail: rt.detail, status_progress: rt.progress, engine: "colab" });
     }
-    if (rt.phase === "ready" && rt.tunnel_url) { alive = await checkTunnel(rt, 2500); if (alive) return { rt, alive }; }
+    if (rt.phase === "ready" && rt.tunnel_url) {
+      const p1 = await checkTunnel(rt, 3500);
+      if (isTunnelAlive(p1)) return { rt, alive: p1 };
+    }
     if (rt.phase === "error") return { rt, alive: null, error: rt.detail };
     await new Promise(r => setTimeout(r, 900));
   }
@@ -805,7 +823,8 @@ async function runAgentLoop(env, user, projectId, prompt, modelReq, history, emi
 
   let files = await loadFiles();
   let rt = await getRt(env);
-  let alive = (rt.phase === "ready" && rt.tunnel_url) ? await checkTunnel(rt, 2200) : null;
+  const ap0 = (rt.phase === "ready" && rt.tunnel_url) ? await checkTunnel(rt, 3500) : null;
+  let alive = isTunnelAlive(ap0) ? ap0 : null;
   if (!alive) {
     const res = await ensureColabReady(env, emit);
     if (!res.alive) { await emit({ agent_error: res.error || "Serveur Colab indisponible." }); return; }
@@ -1026,9 +1045,11 @@ export default {
     if (!rt) return;
     const now = Date.now();
     if (rt.phase === "ready") {
-      const alive = await checkTunnel(rt, 3000);
+      // Give freshly ready tunnels 25s grace before cron ever marks them dead
+      const probe = (now - (rt.updated_at || 0)) < 25_000 ? { ok: true } : await checkTunnel(rt, 4500);
+      const alive = isTunnelAlive(probe);
       if (!alive) {
-        await setRt(env, { phase: "sleeping", phase_label: "En veille", detail: "Serveur éteint (0 CU/h). Se réveille au premier message.", progress: 0, tunnel_url: "", session_token: "", gpu_name: "", vram_used_mb: 0, last_activity_ts: 0 }, "Runtime arrêté");
+        await setRt(env, { phase: "sleeping", phase_label: "En veille", detail: "Serveur éteint (0 CU/h). Se réveille au premier message.", progress: 0, tunnel_url: "", session_token: "", gpu_name: "", vram_used_mb: 0, last_activity_ts: 0 }, `Runtime arrêté (${probe?._err || "no-url"})`);
         await refreshCcu(env);
       } else if (rt.idle_timeout_sec > 0 && rt.last_activity_ts > 0 && (now - rt.last_activity_ts) >= rt.idle_timeout_sec * 1000) {
         await stopColab(env, `Veille auto (${Math.round(rt.idle_timeout_sec / 60)} min d'inactivité)`);
@@ -1415,7 +1436,8 @@ export default {
           }
 
           let rt = initRt;
-          let alive = (rt.phase === "ready" && rt.tunnel_url) ? await checkTunnel(rt, 2200) : null;
+          const cp0 = (rt.phase === "ready" && rt.tunnel_url) ? await checkTunnel(rt, 3500) : null;
+          let alive = isTunnelAlive(cp0) ? cp0 : null;
           if (!alive) {
             const res = await ensureColabReady(env, emit);
             if (!res.alive) {
