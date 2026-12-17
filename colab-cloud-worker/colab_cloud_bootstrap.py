@@ -259,27 +259,35 @@ def start_cloudflared():
         if r.returncode != 0:
             install_errors.append(f"cloudflared: {r.stdout[-120:]}")
             return ""
-    sh("pkill -f cloudflared 2>/dev/null || true")
+    sh("pkill -x cloudflared 2>/dev/null || true")
     time.sleep(0.3)
     log_path = "/tmp/cf_auto.log"
     cf_proc = subprocess.Popen(
-        ["cloudflared", "tunnel", "--url", "http://127.0.0.1:11435"],
+        ["/usr/local/bin/cloudflared", "tunnel", "--protocol", "http2", "--no-autoupdate", "--url", "http://127.0.0.1:11435"],
         stdout=open(log_path, "w"),
         stderr=subprocess.STDOUT,
     )
-    for _ in range(70):
+    found_url = ""
+    for _ in range(90):
         try:
             txt = open(log_path).read()
-            m = re.search(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com", txt)
-            if m:
-                url = m.group(0)
+            if not found_url:
+                m = re.search(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com", txt)
+                if m:
+                    found_url = m.group(0)
+            if found_url and ("Registered tunnel connection" in txt or "Connection" in txt and "registered" in txt.lower()):
                 with lock:
-                    state["tunnel_url"] = url
-                log(f"Tunnel ready in {time.time() - t_boot:.1f}s: {url}")
-                return url
+                    state["tunnel_url"] = found_url
+                log(f"Tunnel HTTP2 registered in {time.time() - t_boot:.1f}s: {found_url}")
+                return found_url
         except Exception:
             pass
         time.sleep(0.35)
+    if found_url:
+        with lock:
+            state["tunnel_url"] = found_url
+        log(f"Tunnel URL found (reg pending) in {time.time() - t_boot:.1f}s: {found_url}")
+        return found_url
     return ""
 
 
@@ -420,22 +428,31 @@ if not state["tunnel_url"]:
     heartbeat("error", "Échec connexion sécurisée", "Le tunnel Cloudflare n'a pas répondu.", 0)
     sys.exit(1)
 
-# Wait until trycloudflare.com DNS & edge routing actually returns HTTP 200 before declaring ready!
-set_boot_stage("connecting", "Vérification de la connexion…", "Test du tunnel HTTPS sécurisé…", 96)
+# Wait until trycloudflare.com DNS & HTTP2 edge routing returns HTTP 200 before declaring ready!
+set_boot_stage("connecting", "Vérification de la connexion…", "Test du tunnel HTTPS (HTTP2)…", 96)
 tun_ok = False
-for i in range(18):
+for i in range(16):
     if check_tunnel_reachable(state["tunnel_url"]):
         tun_ok = True
         break
-    time.sleep(1.5)
+    time.sleep(1.2)
 if not tun_ok:
-    log("Tunnel initial probe failed; restarting cloudflared once...")
-    new_u = start_cloudflared()
-    for i in range(15):
+    log("Tunnel HTTP2 probe failed; restarting cloudflared once...")
+    start_cloudflared()
+    for i in range(16):
         if check_tunnel_reachable(state["tunnel_url"]):
             tun_ok = True
             break
-        time.sleep(1.5)
+        time.sleep(1.2)
+if not tun_ok:
+    boot_stage["active"] = False
+    cf_tail = ""
+    try:
+        cf_tail = open("/tmp/cf_auto.log").read().strip().replace("\n", " | ")[-220:]
+    except Exception:
+        pass
+    heartbeat("error", "Échec tunnel Cloudflare", f"Tunnel injoignable ({state['tunnel_url']}): {cf_tail}", 0)
+    sys.exit(1)
 
 boot_stage["active"] = False
 _, vu, vt, _ = gpu_stats()
