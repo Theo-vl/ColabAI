@@ -12,8 +12,8 @@ android {
         applicationId = "com.colabchat.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 6
-        versionName = "3.5.0"
+        versionCode = 7
+        versionName = "4.0.0"
         buildConfigField("String", "GITHUB_REPO", "\"Theo-vl/ColabAI\"")
     }
 

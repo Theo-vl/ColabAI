@@ -1,6 +1,7 @@
 package com.colabchat.app
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
@@ -107,6 +108,96 @@ object OllamaClient {
             }
         }
 
+    suspend fun verifyToken(baseUrl: String, token: String): Result<AuthResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val clean = baseUrl.trim().trimEnd('/')
+            val tok = token.trim()
+            if (tok.length < 20) error("Code de connexion invalide.")
+            val req = Request.Builder()
+                .url("$clean/api/me")
+                .header("Authorization", "Bearer $tok")
+                .get()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("Code refusé ou expiré (HTTP ${resp.code}).")
+                val u = JSONObject(resp.body?.string().orEmpty()).optJSONObject("user")?.toUserProfile()
+                    ?: error("Profil introuvable.")
+                AuthResult(tok, u)
+            }
+        }
+    }
+
+    suspend fun wakeServer(baseUrl: String, authToken: String, force: Boolean = false): Result<ServerStatus> = withContext(Dispatchers.IO) {
+        runCatching {
+            val clean = baseUrl.trim().trimEnd('/')
+            val body = JSONObject().put("force", force).toString().toRequestBody("application/json".toMediaType())
+            val req = Request.Builder()
+                .url("$clean/api/wake")
+                .header("Authorization", "Bearer ${authToken.trim()}")
+                .post(body)
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (resp.code == 401) error("AUTH_REQUIRED")
+                if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                val o = JSONObject(resp.body?.string().orEmpty())
+                ServerStatus(
+                    phase = o.optString("phase", "booting"),
+                    phaseLabel = o.optString("phase_label", "Démarrage du serveur…"),
+                    detail = o.optString("detail", "Mise en route…"),
+                    progress = o.optInt("progress", 10)
+                )
+            }
+        }
+    }
+
+    /**
+     * Decoupled Wake -> Poll -> Ready helper.
+     * Survives brief mobile network hiccups instead of dropping a 60s streaming HTTP request!
+     */
+    suspend fun ensureServerReady(
+        baseUrl: String,
+        authToken: String,
+        onProgress: (phase: String, label: String, detail: String, percent: Int) -> Unit
+    ): Result<ServerStatus> = runCatching {
+        val initial = fetchStatus(baseUrl, authToken).getOrNull()
+        if (initial != null && initial.phase == "ready") return@runCatching initial
+
+        withContext(Dispatchers.Main) {
+            onProgress("booting", "Réveil du serveur…", "Démarrage automatique (~45 s)…", 10)
+        }
+        wakeServer(baseUrl, authToken, force = false)
+
+        val deadline = System.currentTimeMillis() + 210_000L
+        var strikes = 0
+        while (System.currentTimeMillis() < deadline) {
+            delay(1800L)
+            val res = fetchStatus(baseUrl, authToken)
+            val st = res.getOrNull()
+            if (st == null) {
+                val msg = res.exceptionOrNull()?.message.orEmpty()
+                if (msg == "AUTH_REQUIRED") error("AUTH_REQUIRED")
+                strikes++
+                if (strikes >= 6) error("Connexion perdue pendant le démarrage.")
+                continue
+            }
+            strikes = 0
+            if (st.phase == "ready") {
+                withContext(Dispatchers.Main) { onProgress("generating", "Prêt !", "Envoi de votre message…", 95) }
+                return@runCatching st
+            }
+            if (st.phase == "error") {
+                error(st.detail.ifBlank { "Le serveur n'a pas pu démarrer." })
+            }
+            if (st.phase == "sleeping") {
+                wakeServer(baseUrl, authToken, force = true)
+            }
+            withContext(Dispatchers.Main) {
+                onProgress(st.phase, st.phaseLabel, st.detail, st.progress.coerceIn(12, 94))
+            }
+        }
+        error("Le serveur a mis trop de temps à démarrer. Appuyez sur Réessayer.")
+    }
+
     suspend fun fetchStatus(baseUrl: String, authToken: String = ""): Result<ServerStatus> = withContext(Dispatchers.IO) {
         runCatching {
             val clean = baseUrl.trim().trimEnd('/')
@@ -154,7 +245,7 @@ object OllamaClient {
     suspend fun savePrefs(
         baseUrl: String,
         authToken: String,
-        defaultEngine: String,
+        defaultModel: String,
         persona: String,
         customPrompt: String,
         temperature: Float,
@@ -163,7 +254,7 @@ object OllamaClient {
         runCatching {
             val clean = baseUrl.trim().trimEnd('/')
             val body = JSONObject()
-                .put("default_engine", defaultEngine)
+                .put("default_model", if (defaultModel == "puissant") "puissant" else "rapide")
                 .put("persona", persona)
                 .put("custom_prompt", customPrompt)
                 .put("temperature", temperature.toDouble())
@@ -576,18 +667,14 @@ object OllamaClient {
                             }
                             val ctx = json.optInt("num_ctx", 0)
                             val ctxTxt = if (ctx > 0) " · ${ctx / 1024}K" else ""
-                            val pretty = when (routed) {
-                                "instant-qwen", "instant" -> "Qwen 3.8 27B"
-                                "instant-gpt" -> "GPT-OSS 120B"
-                                "instant-glm" -> "GLM-4.7 Flash"
-                                "instant-gemma" -> "Gemma 4 26B"
-                                "instant-coder" -> "Qwen Coder 32B"
+                            val pretty = when (routed.lowercase()) {
+                                "rapide", "fast" -> "Rapide"
+                                "puissant", "chat", "coder" -> "Puissant"
                                 else -> routed.substringAfter("/").replace("-abliterated", "", true)
                             }
-                            routedPrefix = "$tier · $pretty$ctxTxt"
-                            val isCol = json.optString("engine") == "colab"
+                            routedPrefix = pretty
                             withContext(Dispatchers.Main) {
-                                onProgress("generating", pretty, if (isCol) "Génération GPU Colab…" else "Streaming instantané…", 88, isCol)
+                                onProgress("generating", "Réponse ($pretty)…", "IA sans filtre active", 90, true)
                                 onDelta("", "", routedPrefix)
                             }
                             continue

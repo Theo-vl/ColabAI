@@ -324,14 +324,24 @@ fun ProjectsWorkspaceScreen(
 
         isRunning = true
         runStartMs = System.currentTimeMillis()
-        runLabel = "L'Agent analyse votre projet…"
-        runDetail = activeModel
-        runPercent = 18
+        runLabel = "Préparation du serveur…"
+        runDetail = if (activeModel == "puissant") "Mode Puissant" else "Mode Rapide"
+        runPercent = 12
         planSteps = emptyList()
         toolCards = emptyList()
         agentHistory = agentHistory + ("user" to txt)
 
         scope.launch {
+            val ready = OllamaClient.ensureServerReady(baseUrl, authToken) { _, lbl, det, pct ->
+                runLabel = lbl; runDetail = det; runPercent = pct
+            }
+            if (ready.isFailure) {
+                val msg = ready.exceptionOrNull()?.message ?: "Serveur indisponible"
+                Toast.makeText(context, "Erreur : $msg", Toast.LENGTH_LONG).show()
+                agentHistory = agentHistory + ("assistant" to "Erreur : $msg")
+                isRunning = false
+                return@launch
+            }
             OllamaClient.streamAgent(
                 baseUrl = baseUrl,
                 authToken = authToken,
@@ -489,7 +499,7 @@ fun ProjectsWorkspaceScreen(
                         }
                         if (isRunning) {
                             item {
-                                AnimatedWaitingCard(phase = "generating", label = runLabel, detail = runDetail, percent = runPercent, isColab = activeModel.startsWith("colab-"), startTimeMs = runStartMs)
+                                AnimatedWaitingCard(phase = "generating", label = runLabel, detail = runDetail, percent = runPercent, isColab = true, startTimeMs = runStartMs)
                             }
                         }
                     }

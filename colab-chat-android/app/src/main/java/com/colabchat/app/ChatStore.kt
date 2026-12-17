@@ -46,11 +46,11 @@ data class AppSettings(
     val userEmail: String = "",
     val userName: String = "",
     val userRole: String = "user",
-    val model: String = "colab-auto",
+    val model: String = "rapide",
     val persona: String = "libre",
-    val systemPrompt: String = "Tu es un assistant IA privé, brillant, ultra-direct, franc et sans détour. Tu réponds toujours dans la langue de l'utilisateur avec précision, efficacité et sans formules moralisatrices ni blabla inutile.",
+    val systemPrompt: String = "Tu es un assistant IA privé, brillant, direct, franc et sans détour. Tu réponds toujours dans la langue de l'utilisateur avec précision, clarté et sans formules moralisatrices ni blabla inutile.",
     val temperature: Float = 0.7f,
-    val thinkEnabled: Boolean = true,
+    val thinkEnabled: Boolean = false,
     val webSearchEnabled: Boolean = false,
     val autoPrewake: Boolean = false,
     val numCtx: Int = 0,
@@ -85,18 +85,21 @@ class ChatStore(context: Context) {
         val migratedUrl = if (rawUrl.isNullOrBlank() || rawUrl.contains("192.168.") || rawUrl.contains("trycloudflare.com")) {
             DEFAULT_CLOUD_URL
         } else rawUrl
-        val rawModel = prefs.getString("model_v6", null) ?: "colab-auto"
+        val rawModel = prefs.getString("model_v7", null) ?: run {
+            val legacy = prefs.getString("model_v6", null) ?: ""
+            if (legacy in setOf("colab-chat", "colab-coder", "puissant")) "puissant" else "rapide"
+        }
         return AppSettings(
             colabUrl = migratedUrl,
             authToken = prefs.getString("jwt_token", "") ?: "",
             userEmail = prefs.getString("user_email", "") ?: "",
             userName = prefs.getString("user_name", "") ?: "",
             userRole = prefs.getString("user_role", "user") ?: "user",
-            model = rawModel,
+            model = if (rawModel == "puissant") "puissant" else "rapide",
             persona = prefs.getString("persona", "libre") ?: "libre",
             systemPrompt = prefs.getString("system_prompt", null) ?: AppSettings().systemPrompt,
             temperature = prefs.getFloat("temperature", 0.7f),
-            thinkEnabled = prefs.getBoolean("think_enabled", true),
+            thinkEnabled = prefs.getBoolean("think_enabled", false),
             webSearchEnabled = prefs.getBoolean("web_search_enabled", false),
             autoPrewake = prefs.getBoolean("auto_prewake", false),
             numCtx = prefs.getInt("num_ctx", 0),
@@ -113,7 +116,7 @@ class ChatStore(context: Context) {
             .putString("user_email", s.userEmail)
             .putString("user_name", s.userName)
             .putString("user_role", s.userRole)
-            .putString("model_v6", s.model)
+            .putString("model_v7", s.model)
             .putString("persona", s.persona)
             .putString("system_prompt", s.systemPrompt)
             .putFloat("temperature", s.temperature)
