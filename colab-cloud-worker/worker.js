@@ -386,31 +386,158 @@ async function refreshCcu(env) {
   } catch {}
 }
 
-async function checkTunnel(rt, timeoutMs = 4500) {
-  if (!rt?.tunnel_url) return null;
+function b64Std(bytes) {
+  let s = "";
+  const a = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  for (let i = 0; i < a.length; i++) s += String.fromCharCode(a[i]);
+  return btoa(s);
+}
+
+async function checkTunnel(rt, timeoutMs = 4500, env = null) {
+  if (!rt?.tunnel_url || !rt?.session_token) return null;
+  const base = rt.tunnel_url.replace(/\/$/, "");
+  let tok = rt.session_token;
   let lastErr = "";
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const t0 = Date.now();
-      const r = await fetch(`${rt.tunnel_url}/api/vm-stats`, {
-        headers: {
-          "User-Agent": "AISC-Worker/4.0",
-          ...(rt.session_token ? { Authorization: `Bearer ${rt.session_token}` } : {}),
-        },
+      const r = await fetch(`${base}/api/kernels`, {
+        headers: { "X-Colab-Runtime-Proxy-Token": tok, "X-Colab-Client-Agent": "colab-cli" },
         signal: AbortSignal.timeout(timeoutMs),
       });
-      if (r.ok) return { ...(await r.json()), latency_ms: Date.now() - t0 };
+      if (r.ok) {
+        const ks = await r.json().catch(() => []);
+        return { ok: true, kernels: Array.isArray(ks) ? ks : [], latency_ms: Date.now() - t0, proxy_url: base, proxy_token: tok };
+      }
       lastErr = `HTTP ${r.status}`;
+      // Auto-refresh Colab proxy token if it rotated after ~1h!
+      if ((r.status === 401 || r.status === 403) && env && attempt === 0) {
+        try {
+          const gTok = await getColabToken(env);
+          const listed = await colabFetch(gTok, `${TUN_ENDPOINT}/assignments`);
+          const ex = (listed.assignments || []).find(a => a.variant === 1 || a.accelerator !== "NONE");
+          if (ex?.runtimeProxyInfo?.token) {
+            tok = ex.runtimeProxyInfo.token;
+            await setRt(env, { tunnel_url: ex.runtimeProxyInfo.url, session_token: tok });
+            continue;
+          }
+        } catch {}
+      }
     } catch (e) {
       lastErr = String(e?.message || e || "err").slice(0, 60);
     }
-    if (attempt === 0) await new Promise(res => setTimeout(res, 700));
+    if (attempt === 0) await new Promise(res => setTimeout(res, 500));
   }
-  console.log("checkTunnel failed:", rt.tunnel_url, lastErr);
+  console.log("checkColabProxy failed:", base, lastErr);
   return { _failed: true, _err: lastErr };
 }
 
 function isTunnelAlive(res) { return Boolean(res && !res._failed); }
+
+/**
+ * Direct Zero-Tunnel Streaming: streams Ollama NDJSON tokens straight over Google Colab's
+ * official authenticated Jupyter WebSocket (zero trycloudflare 429/530/DNS failures!).
+ */
+async function streamOllamaOverColabWs(rt, payload, onLine) {
+  const base = rt.tunnel_url.replace(/\/$/, "");
+  const proxyTok = rt.session_token;
+  const hdrs = { "X-Colab-Runtime-Proxy-Token": proxyTok, "X-Colab-Client-Agent": "colab-cli", "Content-Type": "application/json" };
+
+  let kid = "", spawnedTemp = false;
+  const lr = await fetch(`${base}/api/kernels`, { headers: hdrs, signal: AbortSignal.timeout(8000) });
+  if (!lr.ok) throw new Error(`Colab proxy HTTP ${lr.status}`);
+  const ks = await lr.json().catch(() => []);
+  const idleK = Array.isArray(ks) ? ks.find(k => k.execution_state === "idle") : null;
+  if (idleK) {
+    kid = idleK.id;
+  } else {
+    const sr = await fetch(`${base}/api/kernels`, { method: "POST", headers: hdrs, body: JSON.stringify({ name: "python3" }), signal: AbortSignal.timeout(12000) });
+    if (!sr.ok) throw new Error(`Colab kernel start HTTP ${sr.status}`);
+    kid = (await sr.json()).id;
+    spawnedTemp = Array.isArray(ks) && ks.length > 0;
+    await new Promise(r => setTimeout(r, 400));
+  }
+
+  const sessId = crypto.randomUUID();
+  const wsUrl = new URL(`${base}/api/kernels/${kid}/channels`);
+  wsUrl.searchParams.set("session_id", sessId);
+  wsUrl.searchParams.set("token", proxyTok);
+  wsUrl.searchParams.set("colab-runtime-proxy-token", proxyTok);
+
+  const wsResp = await fetch(wsUrl.toString(), {
+    headers: { Upgrade: "websocket", "X-Colab-Runtime-Proxy-Token": proxyTok, "X-Colab-Client-Agent": "colab-cli" },
+  });
+  const ws = wsResp.webSocket;
+  if (!ws) throw new Error(`Colab WS refusé (${wsResp.status})`);
+  ws.accept();
+
+  const b64Payload = b64Std(enc.encode(JSON.stringify(payload)));
+  const pyCode = [
+    "import base64, sys, urllib.request",
+    `_d = base64.b64decode(${JSON.stringify(b64Payload)})`,
+    '_req = urllib.request.Request("http://127.0.0.1:11434/api/chat", data=_d, headers={"Content-Type": "application/json"}, method="POST")',
+    "with urllib.request.urlopen(_req, timeout=300) as _r:",
+    "    for _ln in _r:",
+    "        if _ln:",
+    '            _s = _ln.decode("utf-8", "replace")',
+    '            sys.stdout.write("@@AISC@@" + _s + ("" if _s.endswith("\\n") else "\\n"))',
+    "            sys.stdout.flush()",
+  ].join("\n");
+
+  const msgId = crypto.randomUUID();
+  ws.send(JSON.stringify({
+    header: { msg_id: msgId, username: "colab", session: sessId, date: new Date().toISOString(), msg_type: "execute_request", version: "5.3" },
+    parent_header: {}, metadata: {}, buffers: [], channel: "shell",
+    content: { code: pyCode, silent: false, store_history: false, user_expressions: {}, allow_stdin: false, stop_on_error: true },
+  }));
+
+  let lineBuf = "", pyErr = "";
+  let chain = Promise.resolve();
+
+  try {
+    await new Promise((resolve, reject) => {
+      const hardT = setTimeout(() => { try { ws.close(); } catch {} resolve(); }, 300_000);
+      const finish = () => { clearTimeout(hardT); try { ws.close(); } catch {} resolve(); };
+      ws.addEventListener("message", ev => {
+        try {
+          const m = JSON.parse(typeof ev.data === "string" ? ev.data : "");
+          if (m.parent_header?.msg_id !== msgId) return;
+          const mt = m.header?.msg_type;
+          if (mt === "stream" && m.content?.text) {
+            lineBuf += m.content.text;
+            const parts = lineBuf.split("\n");
+            lineBuf = parts.pop() || "";
+            for (const p of parts) {
+              if (p.startsWith("@@AISC@@")) {
+                const rawJson = p.slice(8);
+                chain = chain.then(() => onLine(rawJson));
+              }
+            }
+          } else if (mt === "error") {
+            pyErr = `${m.content?.ename || "Error"}: ${m.content?.evalue || ""}`;
+          } else if (mt === "execute_reply" && m.content?.status === "error") {
+            pyErr = pyErr || `${m.content?.ename}: ${m.content?.evalue}`;
+          } else if (mt === "status" && m.content?.execution_state === "idle") {
+            if (lineBuf.startsWith("@@AISC@@")) {
+              const rawJson = lineBuf.slice(8);
+              lineBuf = "";
+              chain = chain.then(() => onLine(rawJson));
+            }
+            finish();
+          }
+        } catch {}
+      });
+      ws.addEventListener("error", () => finish());
+      ws.addEventListener("close", () => finish());
+    });
+    await chain;
+    if (pyErr) throw new Error(pyErr);
+  } finally {
+    if (spawnedTemp && kid) {
+      fetch(`${base}/api/kernels/${kid}`, { method: "DELETE", headers: hdrs }).catch(() => {});
+    }
+  }
+}
 
 async function launchBootstrap(proxyUrl, proxyTok, env, sessTok, rt) {
   const base = proxyUrl.replace(/\/$/, "");
@@ -509,26 +636,14 @@ async function launchBootstrap(proxyUrl, proxyTok, env, sessTok, rt) {
 
 async function wakeColab(env, force = false) {
   const rt = await getRt(env);
-  const probe = await checkTunnel(rt, 3500);
-  const alive = isTunnelAlive(probe) ? probe : null;
-  if (alive) {
-    await setRt(env, {
-      phase: "ready",
-      phase_label: "Prêt",
-      detail: alive.puissant_ready ? "Modes Rapide et Puissant prêts · 100 % sans filtre" : "Mode Rapide prêt · chargement du mode Puissant…",
-      progress: 100,
-      gpu_name: alive.gpu_name || rt.gpu_name,
-      vram_used_mb: alive.vram_used_mb || 0,
-      vram_total_mb: alive.vram_total_mb || rt.vram_total_mb,
-      fast_model: alive.fast_model || rt.fast_model,
-      chat_model: alive.chat_model || rt.chat_model,
-      coder_model: alive.coder_model || rt.coder_model,
-      last_activity_ts: Date.now(),
-    });
-    return { ok: true, alreadyReady: true };
+  if (!force && rt.phase === "ready") {
+    const probe = await checkTunnel(rt, 3500, env);
+    if (isTunnelAlive(probe)) {
+      await setRt(env, { last_activity_ts: Date.now() });
+      return { ok: true, alreadyReady: true };
+    }
   }
   const busy = ["booting", "installing", "starting_ollama", "downloading", "prewarming", "connecting"];
-  // v4.0 fix: 55s heartbeat staleness window paired with 12s bootstrap keepalive heartbeats!
   if (!force && busy.includes(rt.phase) && Date.now() - (rt.updated_at || 0) < 55_000) {
     return { ok: true, waking: true };
   }
@@ -561,9 +676,9 @@ async function wakeColab(env, force = false) {
         return { ok: false, error: lastErr || "Aucun GPU disponible" };
       }
     }
-    const sessTok = b64uEnc(crypto.getRandomValues(new Uint8Array(24)));
-    await setRt(env, { phase: "installing", phase_label: "Préparation du serveur…", detail: `Initialisation sur ${gpu}…`, progress: 20, endpoint, gpu_name: gpu, session_token: sessTok, tunnel_url: "", last_activity_ts: Date.now() }, `GPU ${gpu} alloué`);
-    await launchBootstrap(proxyInfo.url, proxyInfo.token, env, sessTok, rt);
+    // Store Google Colab's own official authenticated proxy URL & token directly (zero third-party tunnel!)
+    await setRt(env, { phase: "installing", phase_label: "Préparation du serveur…", detail: `Initialisation sur ${gpu}…`, progress: 20, endpoint, gpu_name: gpu, tunnel_url: proxyInfo.url, session_token: proxyInfo.token, last_activity_ts: Date.now() }, `GPU ${gpu} alloué`);
+    await launchBootstrap(proxyInfo.url, proxyInfo.token, env, "", rt);
     await setRt(env, { detail: "Installation du moteur IA en cours…", progress: 26 }, "Agent Colab lancé");
     return { ok: true, waking: true };
   } catch (e) {
@@ -779,35 +894,20 @@ async function streamAgentTurn(rt, modelId, msgs, numCtx, emit, baseProg = 25) {
     }
   };
 
-  const up = await fetch(`${rt.tunnel_url}/api/chat`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", ...(rt.session_token ? { Authorization: `Bearer ${rt.session_token}` } : {}) },
-    body: JSON.stringify({
-      model: modelId,
-      messages: msgs,
-      stream: true,
-      think: false,
-      keep_alive: -1,
-      options: { temperature: 0.25, num_ctx: numCtx, num_predict: 8192 },
-    }),
+  await streamOllamaOverColabWs(rt, {
+    model: modelId,
+    messages: msgs,
+    stream: true,
+    think: false,
+    keep_alive: -1,
+    options: { temperature: 0.25, num_ctx: numCtx, num_predict: 8192 },
+  }, async (ln) => {
+    try {
+      const j = JSON.parse(ln);
+      if (j.message?.content) { full += j.message.content; tokens++; await trackProgress(); }
+      if (j.eval_count) tokens = j.eval_count;
+    } catch {}
   });
-  if (!up.ok || !up.body) throw new Error(`Serveur GPU HTTP ${up.status}`);
-  const reader = up.body.getReader();
-  let buf = "";
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buf += dec.decode(value, { stream: true });
-    const lines = buf.split("\n"); buf = lines.pop() || "";
-    for (const ln of lines) {
-      if (!ln.trim()) continue;
-      try {
-        const j = JSON.parse(ln);
-        if (j.message?.content) { full += j.message.content; tokens++; await trackProgress(); }
-        if (j.eval_count) tokens = j.eval_count;
-      } catch {}
-    }
-  }
   return { content: full, tokens };
 }
 
@@ -1046,7 +1146,7 @@ export default {
     const now = Date.now();
     if (rt.phase === "ready") {
       // Give freshly ready tunnels 25s grace before cron ever marks them dead
-      const probe = (now - (rt.updated_at || 0)) < 25_000 ? { ok: true } : await checkTunnel(rt, 4500);
+      const probe = (now - (rt.updated_at || 0)) < 25_000 ? { ok: true } : await checkTunnel(rt, 4500, env);
       const alive = isTunnelAlive(probe);
       if (!alive) {
         await setRt(env, { phase: "sleeping", phase_label: "En veille", detail: "Serveur éteint (0 CU/h). Se réveille au premier message.", progress: 0, tunnel_url: "", session_token: "", gpu_name: "", vram_used_mb: 0, last_activity_ts: 0 }, `Runtime arrêté (${probe?._err || "no-url"})`);
@@ -1436,8 +1536,11 @@ export default {
           }
 
           let rt = initRt;
-          const cp0 = (rt.phase === "ready" && rt.tunnel_url) ? await checkTunnel(rt, 3500) : null;
+          const cp0 = (rt.phase === "ready" && rt.tunnel_url) ? await checkTunnel(rt, 3500, env) : null;
           let alive = isTunnelAlive(cp0) ? cp0 : null;
+          if (alive && cp0.proxy_token && cp0.proxy_token !== rt.session_token) {
+            rt = { ...rt, tunnel_url: cp0.proxy_url, session_token: cp0.proxy_token };
+          }
           if (!alive) {
             const res = await ensureColabReady(env, emit);
             if (!res.alive) {
@@ -1468,25 +1571,11 @@ export default {
           await emit({ status_phase: "generating", status_label: `Réponse en cours (${modeLabel})…`, status_detail: "IA sans filtre active", status_progress: 90, engine: "colab" });
           await setRt(env, { last_activity_ts: Date.now() });
 
-          const up = await fetch(`${rt.tunnel_url}/api/chat`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json", ...(rt.session_token ? { Authorization: `Bearer ${rt.session_token}` } : {}) },
-            body: JSON.stringify(payload),
+          await streamOllamaOverColabWs(rt, payload, async (ln) => {
+            if (!ln.trim()) return;
+            await writer.write(enc.encode(ln + "\n"));
+            try { const j = JSON.parse(ln); if (j.eval_count) evalCount = j.eval_count; } catch {}
           });
-          if (!up.ok || !up.body) {
-            await emit({ message: { role: "assistant", content: `Erreur serveur IA (HTTP ${up.status}). Réessayez.` }, done: true });
-            return;
-          }
-          const reader = up.body.getReader();
-          let buf = "";
-          while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            await writer.write(value);
-            buf += dec.decode(value, { stream: true });
-            const lns = buf.split("\n"); buf = lns.pop() || "";
-            for (const ln of lns) { if (!ln.trim()) continue; try { const j = JSON.parse(ln); if (j.eval_count) evalCount = j.eval_count; } catch {} }
-          }
         } catch (err) {
           try { await emit({ message: { role: "assistant", content: `Erreur : ${err.message}` }, done: true }); } catch {}
         } finally {
