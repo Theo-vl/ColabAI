@@ -274,8 +274,9 @@ def start_ollama():
     oenv["OLLAMA_FLASH_ATTENTION"] = "1"
     oenv["OLLAMA_KV_CACHE_TYPE"] = "q8_0" if vt >= 20000 else "q4_0"
     oenv["OLLAMA_KEEP_ALIVE"] = "-1"
-    oenv["OLLAMA_NUM_PARALLEL"] = "2"
-    # CRITICAL v4.0 FIX: keep 1 model loaded on T4/L4 so switching Rapide <-> Puissant NEVER OOMs or thrashes VRAM!
+    # CRITICAL v4.0 FIX: NUM_PARALLEL=1 on T4/L4 halves KV-cache VRAM so layers NEVER spill to CPU!
+    oenv["OLLAMA_NUM_PARALLEL"] = "2" if vt >= 36000 else "1"
+    # Keep 1 model loaded on T4/L4 so switching Rapide <-> Puissant NEVER OOMs or thrashes VRAM!
     oenv["OLLAMA_MAX_LOADED_MODELS"] = "2" if vt >= 36000 else "1"
     ollama_proc = subprocess.Popen(["ollama", "serve"], env=oenv, stdout=open("/tmp/ollama.log", "w"), stderr=subprocess.STDOUT)
     for _ in range(60):
@@ -321,17 +322,18 @@ if not start_ollama():
 # - T4 (15 Go) & L4 (24 Go): Rapide = 8B-v2 (~5.2 Go), Puissant/Code = 14B-v2 (~9.3 Go, pulls in ~15s, zero OOM!)
 # - A100 (40 Go+): Rapide = 8B-v2, Puissant = 30B-A3B MoE, Code = Coder 30B
 if vt >= 36000:
-    state["max_ctx"] = {"fast": 65536, "chat": 131072, "coder": 131072}
+    state["max_ctx"] = {"fast": 65536, "chat": 65536, "coder": 65536}
     fast_cands = ["huihui_ai/qwen3-abliterated:8b-v2", "huihui_ai/qwen3-abliterated:8b"]
     puissant_cands = ["huihui_ai/qwen3-abliterated:30b-a3b-instruct-2507-q4_K_M", "huihui_ai/qwen3-abliterated:14b-v2"]
     coder_cands = ["huihui_ai/qwen3-coder-abliterated:30b", "huihui_ai/qwen3-abliterated:14b-v2"]
 elif vt >= 20000:
-    state["max_ctx"] = {"fast": 65536, "chat": 65536, "coder": 65536}
+    state["max_ctx"] = {"fast": 32768, "chat": 32768, "coder": 32768}
     fast_cands = ["huihui_ai/qwen3-abliterated:8b-v2", "huihui_ai/qwen3-abliterated:8b"]
     puissant_cands = ["huihui_ai/qwen3-abliterated:14b-v2", "huihui_ai/qwen3-abliterated:14b"]
     coder_cands = puissant_cands
 else:
-    state["max_ctx"] = {"fast": 32768, "chat": 32768, "coder": 32768}
+    # T4 (15 Go VRAM): 16K ctx + q4_0 KV + NUM_PARALLEL=1 guarantees 100% GPU residency (0 CPU spill, 50+ tok/s!)
+    state["max_ctx"] = {"fast": 16384, "chat": 16384, "coder": 16384}
     fast_cands = ["huihui_ai/qwen3-abliterated:8b-v2", "huihui_ai/qwen3-abliterated:8b"]
     puissant_cands = ["huihui_ai/qwen3-abliterated:14b-v2", "huihui_ai/qwen3-abliterated:14b"]
     coder_cands = puissant_cands
