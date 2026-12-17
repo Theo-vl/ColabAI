@@ -514,8 +514,8 @@ async function wakeColab(env, force = false) {
     return { ok: true, alreadyReady: true };
   }
   const busy = ["booting", "installing", "starting_ollama", "downloading", "prewarming", "connecting"];
-  // v4.0 fix: 35s heartbeat staleness window instead of 90s so crashed boots recover fast!
-  if (!force && busy.includes(rt.phase) && Date.now() - (rt.updated_at || 0) < 35_000) {
+  // v4.0 fix: 55s heartbeat staleness window paired with 12s bootstrap keepalive heartbeats!
+  if (!force && busy.includes(rt.phase) && Date.now() - (rt.updated_at || 0) < 55_000) {
     return { ok: true, waking: true };
   }
 

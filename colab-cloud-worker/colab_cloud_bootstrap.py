@@ -222,11 +222,29 @@ class ThreadedHTTP(socketserver.ThreadingMixIn, http.server.HTTPServer):
     allow_reuse_address = True
 
 
+boot_stage = {"phase": "installing", "label": "Préparation du serveur…", "detail": "Initialisation…", "progress": 22, "active": True}
+
+
+def boot_keepalive_loop():
+    """Sends a heartbeat every 12s during boot/download so the Worker never thinks a live download stalled."""
+    while boot_stage["active"]:
+        time.sleep(12)
+        if not boot_stage["active"]:
+            break
+        heartbeat(boot_stage["phase"], boot_stage["label"], boot_stage["detail"], boot_stage["progress"])
+
+
+def set_boot_stage(phase, label, detail, progress):
+    boot_stage.update({"phase": phase, "label": label, "detail": detail, "progress": progress})
+    heartbeat(phase, label, detail, progress)
+
+
 t_boot = time.time()
 gn, vu, vt, _ = gpu_stats()
 short_gn = gn.replace("Tesla ", "").replace("NVIDIA ", "")
 state["gpu_name"], state["vram_used_mb"], state["vram_total_mb"] = gn, vu, vt
-heartbeat("installing", "Préparation du serveur…", f"Initialisation rapide sur {short_gn}…", 22)
+set_boot_stage("installing", "Préparation du serveur…", f"Initialisation rapide sur {short_gn}…", 22)
+threading.Thread(target=boot_keepalive_loop, daemon=True).start()
 
 # Start local VMProxy IMMEDIATELY so cloudflared can connect in parallel with Ollama install
 threading.Thread(target=ThreadedHTTP(("127.0.0.1", 11435), VMProxy).serve_forever, daemon=True).start()
@@ -312,7 +330,7 @@ if not os.path.exists("/usr/local/bin/ollama"):
     sys.exit(1)
 
 log(f"Ollama binary ready in {time.time() - t_boot:.1f}s")
-heartbeat("starting_ollama", "Démarrage du moteur IA…", "Optimisation mémoire vidéo & accélération GPU…", 42)
+set_boot_stage("starting_ollama", "Démarrage du moteur IA…", "Optimisation mémoire vidéo & accélération GPU…", 42)
 
 if not start_ollama():
     heartbeat("error", "Moteur IA indisponible", "Ollama n'a pas démarré sur le GPU.", 0)
@@ -342,7 +360,7 @@ else:
 def pull_first(cands, label=None, prog=None):
     for m in cands:
         if label:
-            heartbeat("downloading", label, "Téléchargement du modèle sans filtre sur le GPU…", prog)
+            set_boot_stage("downloading", label, "Téléchargement du modèle sans filtre sur le GPU…", prog)
         t0 = time.time()
         r = subprocess.run(["ollama", "pull", m])
         if r.returncode == 0:
@@ -354,6 +372,7 @@ def pull_first(cands, label=None, prog=None):
 # 1) Pull & prewarm Rapide (8B-v2, ~5.2 Go) so FIRST message streams immediately!
 fast_m = pull_first(fast_cands, "Chargement du modèle Rapide…", 64)
 if not fast_m:
+    boot_stage["active"] = False
     heartbeat("error", "Échec chargement modèle", "Impossible de télécharger le modèle Rapide.", 0)
     sys.exit(1)
 
@@ -363,7 +382,7 @@ with lock:
     state["coder_model"] = fast_m
 
 warm_ctx = PREFERRED_CTX if PREFERRED_CTX > 0 else state["max_ctx"]["fast"]
-heartbeat("prewarming", "Finalisation…", "Mise en mémoire du modèle pour des réponses instantanées…", 84)
+set_boot_stage("prewarming", "Finalisation…", "Mise en mémoire du modèle pour des réponses instantanées…", 84)
 try:
     req = urllib.request.Request(
         "http://127.0.0.1:11434/api/chat",
@@ -383,12 +402,14 @@ except Exception as e:
     log(f"Prewarm warn: {e}")
 
 if not state["tunnel_url"]:
-    heartbeat("connecting", "Connexion sécurisée…", "Ouverture du lien chiffré vers le serveur…", 94)
+    set_boot_stage("connecting", "Connexion sécurisée…", "Ouverture du lien chiffré vers le serveur…", 94)
     tun_thread.join(timeout=25)
 if not state["tunnel_url"]:
+    boot_stage["active"] = False
     heartbeat("error", "Échec connexion sécurisée", "Le tunnel Cloudflare n'a pas répondu.", 0)
     sys.exit(1)
 
+boot_stage["active"] = False
 _, vu, vt, _ = gpu_stats()
 with lock:
     state["vram_used_mb"], state["vram_total_mb"] = vu, vt
