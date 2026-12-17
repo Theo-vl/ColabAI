@@ -263,19 +263,21 @@ def start_cloudflared():
     time.sleep(0.3)
     log_path = "/tmp/cf_auto.log"
     cf_proc = subprocess.Popen(
-        ["/usr/local/bin/cloudflared", "tunnel", "--protocol", "http2", "--no-autoupdate", "--url", "http://127.0.0.1:11435"],
+        ["/usr/local/bin/cloudflared", "tunnel", "--protocol", "http2", "--edge-ip-version", "4", "--no-autoupdate", "--url", "http://127.0.0.1:11435"],
         stdout=open(log_path, "w"),
         stderr=subprocess.STDOUT,
     )
     found_url = ""
-    for _ in range(90):
+    # Wait up to 45s for BOTH the URL AND exact "Registered tunnel connection" so we NEVER poison negative DNS cache!
+    for _ in range(130):
         try:
             txt = open(log_path).read()
             if not found_url:
                 m = re.search(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com", txt)
                 if m:
                     found_url = m.group(0)
-            if found_url and ("Registered tunnel connection" in txt or "Connection" in txt and "registered" in txt.lower()):
+            if found_url and "Registered tunnel connection" in txt:
+                time.sleep(3.5)
                 with lock:
                     state["tunnel_url"] = found_url
                 log(f"Tunnel HTTP2 registered in {time.time() - t_boot:.1f}s: {found_url}")
@@ -286,7 +288,7 @@ def start_cloudflared():
     if found_url:
         with lock:
             state["tunnel_url"] = found_url
-        log(f"Tunnel URL found (reg pending) in {time.time() - t_boot:.1f}s: {found_url}")
+        log(f"Tunnel URL found (reg timeout) in {time.time() - t_boot:.1f}s: {found_url}")
         return found_url
     return ""
 
@@ -409,20 +411,27 @@ try:
 except Exception as e:
     log(f"Prewarm warn: {e}")
 
+last_probe_err = ""
+
+
 def check_tunnel_reachable(url):
+    global last_probe_err
     if not url:
+        last_probe_err = "empty url"
         return False
     try:
         req = urllib.request.Request(f"{url}/api/vm-stats", headers={"Authorization": f"Bearer {AUTH_TOKEN}", "User-Agent": UA})
         with urllib.request.urlopen(req, timeout=6) as resp:
+            last_probe_err = ""
             return resp.status == 200
-    except Exception:
+    except Exception as e:
+        last_probe_err = str(e)[:120]
         return False
 
 
 if not state["tunnel_url"]:
     set_boot_stage("connecting", "Connexion sécurisée…", "Ouverture du lien chiffré vers le serveur…", 94)
-    tun_thread.join(timeout=25)
+    tun_thread.join(timeout=45)
 if not state["tunnel_url"]:
     boot_stage["active"] = False
     heartbeat("error", "Échec connexion sécurisée", "Le tunnel Cloudflare n'a pas répondu.", 0)
@@ -431,19 +440,19 @@ if not state["tunnel_url"]:
 # Wait until trycloudflare.com DNS & HTTP2 edge routing returns HTTP 200 before declaring ready!
 set_boot_stage("connecting", "Vérification de la connexion…", "Test du tunnel HTTPS (HTTP2)…", 96)
 tun_ok = False
-for i in range(16):
+for i in range(12):
     if check_tunnel_reachable(state["tunnel_url"]):
         tun_ok = True
         break
-    time.sleep(1.2)
+    time.sleep(2.0)
 if not tun_ok:
-    log("Tunnel HTTP2 probe failed; restarting cloudflared once...")
+    log(f"Tunnel HTTP2 probe failed ({last_probe_err}); restarting cloudflared once...")
     start_cloudflared()
-    for i in range(16):
+    for i in range(12):
         if check_tunnel_reachable(state["tunnel_url"]):
             tun_ok = True
             break
-        time.sleep(1.2)
+        time.sleep(2.0)
 if not tun_ok:
     boot_stage["active"] = False
     cf_tail = ""
@@ -451,7 +460,7 @@ if not tun_ok:
         cf_tail = open("/tmp/cf_auto.log").read().strip().replace("\n", " | ")[-220:]
     except Exception:
         pass
-    heartbeat("error", "Échec tunnel Cloudflare", f"Tunnel injoignable ({state['tunnel_url']}): {cf_tail}", 0)
+    heartbeat("error", "Échec tunnel Cloudflare", f"probe={last_probe_err} | {cf_tail}", 0)
     sys.exit(1)
 
 boot_stage["active"] = False
